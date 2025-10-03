@@ -1,13 +1,15 @@
 import React from 'react';
 import { render, waitFor, screen, act, fireEvent } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { CodexTerminalShellPane } from '../../../src/renderer/components/CodexTerminalShellPane';
 import type { RendererApi } from '../../../src/shared/api';
 import type { WorktreeDescriptor, TerminalOutputPayload } from '../../../src/shared/ipc';
 import type { DerivedCodexSession } from '../../../src/renderer/codex-model';
 
+let lastTerminalHandle: { write: ReturnType<typeof vi.fn> } | null = null;
+
 vi.mock('../../../src/renderer/components/CodexTerminal', () => {
-  const MockTerminal = React.forwardRef(
+const MockTerminal = React.forwardRef(
     (
       _props: {
         onData: (data: string) => void;
@@ -17,25 +19,29 @@ vi.mock('../../../src/renderer/components/CodexTerminal', () => {
       },
       ref
     ) => {
+      const write = vi.fn();
       React.useImperativeHandle(ref, () => ({
-        write: () => {},
-        clear: () => {},
-        focus: () => {},
-        setStdinDisabled: () => {},
-        refreshLayout: () => {},
-        forceRender: () => {},
+        write,
+        clear: vi.fn(),
+        focus: vi.fn(),
+        setStdinDisabled: vi.fn(),
+        refreshLayout: vi.fn(),
+        forceRender: vi.fn(),
         getScrollPosition: () => 0,
         isScrolledToBottom: () => true,
-        scrollToLine: () => {},
-        scrollToBottom: () => {},
-        scrollLines: () => {}
+        scrollToLine: vi.fn(),
+        scrollToBottom: vi.fn(),
+        scrollLines: vi.fn()
       }));
+      lastTerminalHandle = { write };
       return <div data-testid="mock-codex-terminal" />;
     }
   );
   MockTerminal.displayName = 'MockCodexTerminal';
   return { CodexTerminal: MockTerminal };
 });
+
+const getLatestTerminalWrite = () => lastTerminalHandle?.write ?? null;
 
 const baseWorktree: WorktreeDescriptor = {
   id: 'wt-1',
@@ -124,6 +130,10 @@ const createRendererApi = () => {
 };
 
 describe('CodexTerminalShellPane', () => {
+  beforeEach(() => {
+    lastTerminalHandle = null;
+  });
+
   it('uses the Codex session id for startup commands', async () => {
     const { api, startWorktreeTerminal } = createRendererApi();
     const session: DerivedCodexSession = {
@@ -208,6 +218,46 @@ describe('CodexTerminalShellPane', () => {
     await waitFor(() => expect(refreshCodexSessionId).toHaveBeenCalledWith(baseWorktree.id, 'fresh-session-id'));
   });
 
+  it('sorts session choices by recency and selects the latest by default', async () => {
+    const { api } = createRendererApi();
+    const listSessions = api.listCodexSessions as ReturnType<typeof vi.fn>;
+    listSessions.mockResolvedValue([
+      { id: 'older', mtimeMs: 1_000, preview: 'older preview' },
+      { id: 'newest', mtimeMs: 3_000, preview: 'newest preview' },
+      { id: 'middle', mtimeMs: 2_000, preview: 'middle preview' }
+    ]);
+    const session: DerivedCodexSession = {
+      status: 'running',
+      signature: 'sig-shell'
+    };
+
+    render(
+      <CodexTerminalShellPane
+        api={api}
+        worktree={baseWorktree}
+        sessionWorktreeId={baseWorktree.id}
+        session={session}
+        active
+        visible
+        onNotification={() => {}}
+        theme="light"
+      />
+    );
+
+    const button = await screen.findByRole('button', { name: 'Switch Session' });
+    await act(async () => {
+      fireEvent.click(button);
+    });
+
+    await waitFor(() => expect(listSessions).toHaveBeenCalledWith(baseWorktree.id));
+
+    const radios = await screen.findAllByRole('radio');
+    const values = radios.map((element) => (element as HTMLInputElement).value);
+
+    expect(values).toEqual(['newest', 'middle', 'older']);
+    expect((radios[0] as HTMLInputElement).checked).toBe(true);
+  });
+
   it('refreshes the session id when the terminal exits', async () => {
     const { api, refreshCodexSessionId, getLastExitHandler } = createRendererApi();
     (api.listCodexSessions as ReturnType<typeof vi.fn>).mockResolvedValue([]);
@@ -232,5 +282,82 @@ describe('CodexTerminalShellPane', () => {
       exitHandler?.({ worktreeId: baseWorktree.id, sessionId: 'codex-term-1', exitCode: 0, signal: null });
     });
     await waitFor(() => expect(refreshCodexSessionId).toHaveBeenCalledWith(baseWorktree.id));
+  });
+
+  it('ignores worker-formatted payloads received by the Codex terminal', async () => {
+    const { api, emitTerminalOutput } = createRendererApi();
+
+    render(
+      <CodexTerminalShellPane
+        api={api}
+        worktree={baseWorktree}
+        sessionWorktreeId={baseWorktree.id}
+        session={undefined}
+        active
+        visible
+        onNotification={() => {}}
+        theme="light"
+      />
+    );
+
+    await waitFor(() => expect(api.startWorktreeTerminal).toHaveBeenCalled());
+    await waitFor(() => expect(getLatestTerminalWrite()).toBeTruthy());
+    const writeMock = getLatestTerminalWrite();
+    expect(writeMock).toBeTruthy();
+    const terminalWrite = writeMock!;
+    terminalWrite.mockClear();
+
+    await act(async () => {
+      emitTerminalOutput({
+        sessionId: 'codex-term-1',
+        worktreeId: baseWorktree.id,
+        chunk: '{"status":"OK","summary":"All good"}',
+        format: 'worker-json'
+      });
+    });
+
+    await waitFor(() => {
+      expect(terminalWrite).toBeTruthy();
+      expect(terminalWrite.mock.calls.length).toBe(0);
+    });
+  });
+
+  it('renders JSON-looking chunks when flagged as plain output', async () => {
+    const { api, emitTerminalOutput } = createRendererApi();
+
+    render(
+      <CodexTerminalShellPane
+        api={api}
+        worktree={baseWorktree}
+        sessionWorktreeId={baseWorktree.id}
+        session={undefined}
+        active
+        visible
+        onNotification={() => {}}
+        theme="light"
+      />
+    );
+
+    await waitFor(() => expect(api.startWorktreeTerminal).toHaveBeenCalled());
+    await waitFor(() => expect(getLatestTerminalWrite()).toBeTruthy());
+    const writeMock = getLatestTerminalWrite();
+    expect(writeMock).toBeTruthy();
+    const terminalWrite = writeMock!;
+    terminalWrite.mockClear();
+
+    const chunk = '{"status":"OK","summary":"All good"}\n';
+    await act(async () => {
+      emitTerminalOutput({
+        sessionId: 'codex-term-1',
+        worktreeId: baseWorktree.id,
+        chunk,
+        format: 'plain'
+      });
+    });
+
+    await waitFor(() => {
+      expect(terminalWrite).toBeTruthy();
+      expect(terminalWrite).toHaveBeenCalledWith(chunk);
+    });
   });
 });

@@ -48,6 +48,10 @@ interface CodexPaneProps {
 const buildResumeCommand = (sessionId: string | null | undefined): string | null =>
   sessionId ? `codex resume --yolo ${sessionId}` : null;
 
+function sortSessionsByRecency<T extends { mtimeMs: number }>(sessions: T[]): T[] {
+  return [...sessions].sort((a, b) => b.mtimeMs - a.mtimeMs);
+}
+
 const stripCodexLogAnnotations = (log: string): string => {
   const annotationPattern = /^\[[^\]]+]\s+Session\s+(started|exited|stopping\b).*$/;
   return log
@@ -242,8 +246,9 @@ export const CodexPane: React.FC<CodexPaneProps> = ({
     setSessionPickerError(null);
     try {
       const options = await api.listCodexSessions(resolvedWorktreeId);
-      setSessionChoices(options);
-      setSelectedSessionId(options[0]?.id ?? null);
+      const sorted = sortSessionsByRecency(options);
+      setSessionChoices(sorted);
+      setSelectedSessionId(sorted[0]?.id ?? null);
       setSessionSummaries({});
       setSessionSummariesLoading({});
     } catch (error) {

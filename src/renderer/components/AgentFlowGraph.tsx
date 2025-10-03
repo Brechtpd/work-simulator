@@ -59,10 +59,10 @@ const ROLE_HANDLES: Record<WorkerRole, { source?: { position: Position; id: stri
   }
 };
 
-const AgentNode: React.FC<NodeProps<AgentNodeInternalData>> = ({ id, data }) => {
-  const handleConfig = ROLE_HANDLES[id as WorkerRole] ?? {};
-  const showArtifact = data.artifactPath && (data.state === 'done' || data.state === 'active');
-  const showConversation = data.conversationPath && (data.state === 'done' || data.state === 'active');
+const AgentNode: React.FC<NodeProps<AgentNodeInternalData>> = ({ data }) => {
+  const handleConfig = ROLE_HANDLES[data.role] ?? {};
+  const showArtifact = Boolean(data.artifactPath);
+  const showConversation = Boolean(data.conversationPath);
 
   const handleOpen = (event: React.MouseEvent<HTMLButtonElement>, path: string) => {
     event.stopPropagation();
@@ -173,17 +173,32 @@ export const AgentFlowGraph: React.FC<AgentFlowGraphProps> = ({
   onOpenLog,
   visible
 }) => {
-  const positionsRef = useRef<Record<string, { x: number; y: number }>>({ ...NODE_POSITIONS });
+  const positionsRef = useRef<Record<string, { x: number; y: number }>>({});
+
+  const getDefaultPosition = useCallback((node: AgentGraphNodeView): { x: number; y: number } => {
+    const base = NODE_POSITIONS[node.role] ?? { x: 0, y: 0 };
+    const column = node.roleIndex % 2;
+    const row = Math.floor(node.roleIndex / 2);
+    const offsetX = column * (NODE_DIMENSIONS.width + 32);
+    const offsetY = row * (NODE_DIMENSIONS.height + 24);
+    return { x: base.x + offsetX, y: base.y + offsetY };
+  }, []);
+
 
   const [flowNodes, setFlowNodes] = useState<Node<AgentNodeInternalData>[]>(() =>
-    nodes.map((graphNode) => ({
-      id: graphNode.id,
-      type: 'agentNode',
-      data: { ...graphNode, onOpenArtifact, onOpenLog },
-      position: positionsRef.current[graphNode.id] ?? NODE_POSITIONS[graphNode.id] ?? { x: 0, y: 0 },
-      draggable: true,
-      selectable: false
-    }))
+    nodes.map((graphNode) => {
+      const position =
+        positionsRef.current[graphNode.id] ?? getDefaultPosition(graphNode);
+      positionsRef.current[graphNode.id] = position;
+      return {
+        id: graphNode.id,
+        type: 'agentNode',
+        data: { ...graphNode, onOpenArtifact, onOpenLog },
+        position,
+        draggable: true,
+        selectable: false
+      } satisfies Node<AgentNodeInternalData>;
+    })
   );
 
   useEffect(() => {
@@ -191,7 +206,7 @@ export const AgentFlowGraph: React.FC<AgentFlowGraphProps> = ({
     let mutated = false;
     for (const node of nodes) {
       if (!current[node.id]) {
-        current[node.id] = NODE_POSITIONS[node.id] ?? { x: 0, y: 0 };
+        current[node.id] = getDefaultPosition(node);
         mutated = true;
       }
     }
@@ -203,7 +218,8 @@ export const AgentFlowGraph: React.FC<AgentFlowGraphProps> = ({
       const existing = new Map(previous.map((node) => [node.id, node]));
       return nodes.map((graphNode) => {
         const prior = existing.get(graphNode.id);
-        const position = priorPositions[graphNode.id] ?? NODE_POSITIONS[graphNode.id] ?? { x: 0, y: 0 };
+        const position = priorPositions[graphNode.id] ?? getDefaultPosition(graphNode);
+        positionsRef.current[graphNode.id] = position;
         return {
           id: graphNode.id,
           type: 'agentNode',
@@ -216,7 +232,7 @@ export const AgentFlowGraph: React.FC<AgentFlowGraphProps> = ({
         } satisfies Node<AgentNodeInternalData>;
       });
     });
-  }, [nodes, onOpenArtifact, onOpenLog]);
+  }, [nodes, onOpenArtifact, onOpenLog, getDefaultPosition]);
 
   const flowEdges = useMemo<Edge[]>(() => {
     return edges.map((edge) => ({
@@ -226,8 +242,8 @@ export const AgentFlowGraph: React.FC<AgentFlowGraphProps> = ({
       animated: edge.status === 'active',
       type: 'smoothstep',
       selectable: false,
-      sourceHandle: ROLE_HANDLES[edge.source]?.source?.id,
-      targetHandle: ROLE_HANDLES[edge.target]?.target?.id,
+      sourceHandle: ROLE_HANDLES[edge.sourceRole]?.source?.id,
+      targetHandle: ROLE_HANDLES[edge.targetRole]?.target?.id,
       className: `agent-flow__edge agent-flow__edge--${edge.status}`,
       style: {
         stroke: EDGE_COLORS[edge.status]

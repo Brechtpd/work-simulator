@@ -1294,6 +1294,9 @@ export const App: React.FC = () => {
       return undefined;
     }
     const unsubscribe = bridge.onCodexOutput((payload) => {
+      if (payload.format && payload.format !== 'plain') {
+        return;
+      }
       const remainder = consumeEcho(payload.worktreeId, payload.chunk);
       if (!remainder) {
         return;
@@ -1316,6 +1319,9 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     const unsubscribe = api.onTerminalOutput((payload) => {
+      if (payload.format && payload.format !== 'plain') {
+        return;
+      }
       const remainder = consumeEcho(payload.worktreeId, payload.chunk);
       if (!remainder) {
         return;

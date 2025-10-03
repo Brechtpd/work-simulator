@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { deriveAgentGraphView } from '../../../src/renderer/orchestrator/store';
-import type { TaskRecord, WorkerStatus } from '../../../src/shared/orchestrator';
+import type { TaskRecord, WorkerRole, WorkerStatus } from '../../../src/shared/orchestrator';
 
 const makeTask = (overrides: Partial<TaskRecord>): TaskRecord => ({
   id: overrides.id ?? 'task-1',
@@ -16,8 +16,18 @@ const makeTask = (overrides: Partial<TaskRecord>): TaskRecord => ({
   approvals: overrides.approvals ?? [],
   artifacts: overrides.artifacts ?? [],
   workerOutcome: overrides.workerOutcome,
+  summary: overrides.summary,
+  conversationPath: overrides.conversationPath,
   createdAt: overrides.createdAt ?? new Date().toISOString(),
   updatedAt: overrides.updatedAt ?? new Date().toISOString()
+});
+
+const makeWorker = (overrides: Partial<WorkerStatus> = {}): WorkerStatus => ({
+  id: 'worker-1',
+  role: 'implementer' as WorkerRole,
+  state: 'idle',
+  updatedAt: new Date().toISOString(),
+  ...overrides
 });
 
 describe('deriveAgentGraphView', () => {
@@ -27,8 +37,9 @@ describe('deriveAgentGraphView', () => {
       workers: [],
       agentStates: undefined
     });
-    const analystNode = nodes.find((node) => node.id === 'analyst_a');
-    expect(analystNode?.state).toBe('pending');
+    const analystNodes = nodes.filter((node) => node.role === 'analyst_a');
+    expect(analystNodes).not.toHaveLength(0);
+    expect(analystNodes[0].state).toBe('pending');
   });
 
   it('respects provided agentStates metadata', () => {
@@ -39,21 +50,17 @@ describe('deriveAgentGraphView', () => {
         implementer: 'active'
       }
     });
-    const implementerNode = nodes.find((node) => node.id === 'implementer');
-    expect(implementerNode?.state).toBe('active');
+    const implementerNodes = nodes.filter((node) => node.role === 'implementer');
+    expect(implementerNodes).not.toHaveLength(0);
+    expect(implementerNodes[0].state).toBe('active');
   });
 
   it('highlights active edges when source node is active', () => {
     const workers: WorkerStatus[] = [
-      {
-        id: 'implementer-1',
-        role: 'implementer',
-        state: 'working',
-        updatedAt: new Date().toISOString()
-      }
+      makeWorker({ id: 'implementer-1', role: 'implementer', state: 'working' })
     ];
     const { edges } = deriveAgentGraphView({ tasks: [], workers, agentStates: undefined });
-    const implementerEdges = edges.filter((edge) => edge.source === 'implementer');
+    const implementerEdges = edges.filter((edge) => edge.sourceRole === 'implementer');
     expect(implementerEdges).not.toHaveLength(0);
     for (const edge of implementerEdges) {
       expect(edge.status).toBe('active');
@@ -79,10 +86,59 @@ describe('deriveAgentGraphView', () => {
       })
     ];
     const { nodes } = deriveAgentGraphView({ tasks, workers: [], agentStates: undefined });
-    const reviewerNode = nodes.find((node) => node.id === 'reviewer');
-    expect(reviewerNode?.status).toBe('Changes requested');
-    expect(reviewerNode?.statusDetail).toContain('Needs more tests');
-    expect(reviewerNode?.summary).toContain('Add regression coverage');
-    expect(reviewerNode?.artifactPath).toBe(outcome.documentPath);
+    const reviewerNodes = nodes.filter((node) => node.role === 'reviewer');
+    expect(reviewerNodes).not.toHaveLength(0);
+    const reviewerNode = reviewerNodes[0];
+    expect(reviewerNode.status).toBe('Changes requested');
+    expect(reviewerNode.statusDetail).toContain('Needs more tests');
+    expect(reviewerNode.summary).toContain('Add regression coverage');
+    expect(reviewerNode.artifactPath).toBe(outcome.documentPath);
+  });
+
+  it('renders one node per configured worker slot', () => {
+    const { nodes } = deriveAgentGraphView({
+      tasks: [],
+      workers: [],
+      agentStates: undefined,
+      workerCounts: { analyst_a: 3 }
+    });
+    const analystNodes = nodes.filter((node) => node.role === 'analyst_a');
+    expect(analystNodes).toHaveLength(3);
+    expect(analystNodes.map((node) => node.roleIndex)).toEqual([0, 1, 2]);
+  });
+
+  it('uses worker state for each slot', () => {
+    const workers: WorkerStatus[] = [
+      makeWorker({ id: 'implementer-1', role: 'implementer', state: 'working', description: 'Applying patch' }),
+      makeWorker({ id: 'implementer-2', role: 'implementer', state: 'waiting' })
+    ];
+    const { nodes } = deriveAgentGraphView({
+      tasks: [],
+      workers,
+      agentStates: undefined,
+      workerCounts: { implementer: 2 }
+    });
+    const implementerNodes = nodes
+      .filter((node) => node.role === 'implementer')
+      .sort((a, b) => a.roleIndex - b.roleIndex);
+    expect(implementerNodes).toHaveLength(2);
+    expect(implementerNodes[0].state).toBe('active');
+    expect(implementerNodes[0].label).toContain('implementer-1');
+    expect(['pending', 'idle']).toContain(implementerNodes[1].state);
+  });
+
+  it('creates placeholder nodes for unassigned slots', () => {
+    const { nodes } = deriveAgentGraphView({
+      tasks: [],
+      workers: [],
+      agentStates: undefined,
+      workerCounts: { tester: 2 }
+    });
+    const testerNodes = nodes
+      .filter((node) => node.role === 'tester')
+      .sort((a, b) => a.roleIndex - b.roleIndex);
+    expect(testerNodes).toHaveLength(2);
+    expect(testerNodes[0].detail).toBe('Unassigned worker slot');
+    expect(testerNodes[0].label).toContain('#1');
   });
 });

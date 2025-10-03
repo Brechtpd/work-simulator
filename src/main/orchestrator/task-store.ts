@@ -14,6 +14,7 @@ import type {
   WorkerRole
 } from '@shared/orchestrator';
 
+import { parseStructuredWorkerOutcome } from './outcome-utils';
 const TASK_DIRECTORIES = ['analysis', 'consensus', 'impl', 'test', 'review', 'done', 'backlog'] as const;
 
 type TaskDirectory = (typeof TASK_DIRECTORIES)[number];
@@ -145,6 +146,54 @@ export class TaskStore {
         }
         approvals.push(params.approver);
         payload.approvals = approvals;
+        payload.updated_at = new Date().toISOString();
+        await this.writeTaskFile(meta.filePath, payload);
+        return this.toTaskRecord(payload, meta);
+      }
+    );
+    return result ? result.record : null;
+  }
+
+  async updateTask(params: {
+    worktreePath: string;
+    tasksRoot: string;
+    conversationRoot: string;
+    taskId: string;
+    patch: {
+      prompt?: string;
+      title?: string;
+    };
+  }): Promise<TaskRecord | null> {
+    const result = await this.withTaskPayload(
+      params.worktreePath,
+      params.tasksRoot,
+      params.conversationRoot,
+      params.taskId,
+      async (payload, meta) => {
+        let mutated = false;
+        if (Object.prototype.hasOwnProperty.call(params.patch, 'prompt')) {
+          const prompt = params.patch.prompt;
+          if (prompt !== undefined) {
+            if (typeof prompt !== 'string') {
+              throw new Error('Task prompt must be a string');
+            }
+            payload.prompt = prompt;
+            mutated = true;
+          }
+        }
+        if (Object.prototype.hasOwnProperty.call(params.patch, 'title')) {
+          const title = params.patch.title;
+          if (title !== undefined) {
+            if (typeof title !== 'string') {
+              throw new Error('Task title must be a string');
+            }
+            payload.title = title;
+            mutated = true;
+          }
+        }
+        if (!mutated) {
+          return this.toTaskRecord(payload, meta);
+        }
         payload.updated_at = new Date().toISOString();
         await this.writeTaskFile(meta.filePath, payload);
         return this.toTaskRecord(payload, meta);
@@ -1026,6 +1075,24 @@ export class TaskStore {
     if (documentPath) {
       outcome.documentPath = documentPath;
     }
+
+    const candidates = [summary, details].filter((value): value is string => Boolean(value && value.trim()));
+    for (const candidate of candidates) {
+      const structured = parseStructuredWorkerOutcome(candidate);
+      if (structured) {
+        outcome.status = structured.status;
+        outcome.summary = structured.summary;
+        if (structured.details && structured.details.trim()) {
+          outcome.details = structured.details.trim();
+        }
+        break;
+      }
+    }
+
+    if (!outcome.summary || !outcome.summary.trim()) {
+      outcome.summary = summary;
+    }
+
     return outcome;
   }
 

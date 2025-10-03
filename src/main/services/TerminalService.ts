@@ -10,7 +10,8 @@ import type {
   TerminalResizeRequest,
   TerminalChunk,
   TerminalSnapshot,
-  TerminalDelta
+  TerminalDelta,
+  TerminalOutputFormat
 } from '../../shared/ipc';
 
 type TerminalEvents = {
@@ -18,6 +19,11 @@ type TerminalEvents = {
   'terminal-exit': [TerminalExitPayload];
   'terminal-started': [WorktreeTerminalDescriptor];
 };
+
+const DEFAULT_TERMINAL_FORMAT: TerminalOutputFormat = 'plain';
+
+const normalizeFormat = (format?: TerminalOutputFormat): TerminalOutputFormat =>
+  format === 'worker-json' ? 'worker-json' : DEFAULT_TERMINAL_FORMAT;
 
 export interface TerminalLaunchOptions {
   startupCommand?: string;
@@ -68,6 +74,7 @@ interface TerminalSession {
 interface HistoryEvent {
   id: number;
   data: string;
+  format: TerminalOutputFormat;
 }
 
 interface HistoryRecord {
@@ -324,7 +331,8 @@ export class TerminalService extends EventEmitter<TerminalEvents> {
       ...process.env,
       TERM: process.env.TERM ?? 'xterm-256color',
       COLORTERM: process.env.COLORTERM ?? 'truecolor',
-      FORCE_COLOR: process.env.FORCE_COLOR ?? '1'
+      FORCE_COLOR: process.env.FORCE_COLOR ?? '1',
+      CODEX_UNSAFE_ALLOW_NO_SANDBOX: process.env.CODEX_UNSAFE_ALLOW_NO_SANDBOX ?? '1'
     };
 
     const args = [...shell.args];
@@ -387,13 +395,14 @@ export class TerminalService extends EventEmitter<TerminalEvents> {
           dsrBuffer = dsrBuffer.slice(-32);
         }
       }
-      const eventId = this.recordHistoryEvent(worktreeId, paneId, chunk);
+      const eventId = this.recordHistoryEvent(worktreeId, paneId, chunk, DEFAULT_TERMINAL_FORMAT);
       const payload: TerminalOutputPayload = {
         sessionId: descriptor.sessionId,
         worktreeId,
         chunk,
         paneId,
-        eventId
+        eventId,
+        format: DEFAULT_TERMINAL_FORMAT
       };
       this.emit('terminal-output', payload);
     });
@@ -549,11 +558,16 @@ export class TerminalService extends EventEmitter<TerminalEvents> {
           const trim = line.trim();
           if (!trim) continue;
           try {
-            const parsed = JSON.parse(trim) as HistoryEvent;
+            const parsed = JSON.parse(trim) as Partial<HistoryEvent>;
             if (typeof parsed.id === 'number' && typeof parsed.data === 'string') {
-              record.events.push(parsed);
-              record.lastEventId = Math.max(record.lastEventId, parsed.id);
-              record.totalLength += parsed.data.length;
+              const event: HistoryEvent = {
+                id: parsed.id,
+                data: parsed.data,
+                format: normalizeFormat(parsed.format)
+              };
+              record.events.push(event);
+              record.lastEventId = Math.max(record.lastEventId, event.id);
+              record.totalLength += event.data.length;
             }
           } catch {
             // ignore malformed entries
@@ -586,7 +600,12 @@ export class TerminalService extends EventEmitter<TerminalEvents> {
     await loadPromise;
   }
 
-  private recordHistoryEvent(worktreeId: string, paneId: string | undefined, chunk: string): number | undefined {
+  private recordHistoryEvent(
+    worktreeId: string,
+    paneId: string | undefined,
+    chunk: string,
+    format: TerminalOutputFormat
+  ): number | undefined {
     if (!this.historyEnabled) {
       return undefined;
     }
@@ -604,7 +623,7 @@ export class TerminalService extends EventEmitter<TerminalEvents> {
       this.historyByKey.set(key, record);
     }
     const nextId = record.lastEventId + 1;
-    const event = { id: nextId, data: chunk };
+    const event: HistoryEvent = { id: nextId, data: chunk, format };
     record.events.push(event);
     record.lastEventId = nextId;
     if (record.events.length === 1) {
@@ -674,7 +693,7 @@ export class TerminalService extends EventEmitter<TerminalEvents> {
 
     const chunks: TerminalChunk[] = record.events
       .filter((event) => event.id > afterEventId)
-      .map((event) => ({ id: event.id, data: event.data }));
+      .map((event) => ({ id: event.id, data: event.data, format: event.format }));
 
     return {
       chunks,

@@ -19,17 +19,27 @@ import {
   OrchestratorFollowUpResponse,
   OrchestratorApproveRequest,
   OrchestratorCommentRequest,
+  OrchestratorCollaborationRequest,
+  OrchestratorSubmitRefinementRequest,
+  OrchestratorAcknowledgeRequest,
+  OrchestratorUpdateTaskRequest,
   OrchestratorWorkersRequest,
   ThemePreference
 } from '../../shared/ipc';
 import type {
+  CollaborationAcknowledgementInput,
+  CollaborationAcknowledgements,
+  CollaborationEntry,
+  CollaborationRefinementInput,
+  CollaborationSnapshot,
   OrchestratorBriefingInput,
   OrchestratorCommentInput,
   OrchestratorEvent,
   OrchestratorFollowUpInput,
   OrchestratorRunSummary,
   OrchestratorSnapshot,
-  WorkerRole
+  WorkerRole,
+  OrchestratorTaskUpdateInput
 } from '../../shared/orchestrator';
 import { DEFAULT_COUNTS, DEFAULT_PRIORITY, WORKER_ROLES, type WorkerSpawnConfig } from '../../shared/orchestrator-config';
 import type { WorkerContextPayload } from '../../shared/orchestrator-ipc';
@@ -42,14 +52,24 @@ import { CodexSummarizer } from '../services/CodexSummarizer';
 type OrchestratorBridge = {
   on(listener: (event: OrchestratorEvent) => void): () => void;
   getSnapshot(worktreeId: string): Promise<OrchestratorSnapshot | null>;
+  getCollaboration(worktreeId: string): Promise<CollaborationSnapshot | null>;
   startRun(worktreeId: string, worktreePath: string, input: OrchestratorBriefingInput): Promise<OrchestratorRunSummary>;
   submitFollowUp(worktreeId: string, input: OrchestratorFollowUpInput): Promise<OrchestratorRunSummary>;
   approveTask(worktreeId: string, taskId: string, approver: string): Promise<void>;
   addComment(worktreeId: string, input: OrchestratorCommentInput): Promise<void>;
+  updateTask(worktreeId: string, input: OrchestratorTaskUpdateInput): Promise<void>;
   handleWorktreeRemoved(worktreeId: string): void;
   startWorkers(worktreeId: string, context: WorkerContextPayload, configs: WorkerSpawnConfig[]): Promise<void>;
   stopWorkers(worktreeId: string, roles: WorkerRole[]): Promise<void>;
   stopRun(worktreeId: string): Promise<void>;
+  submitCollaborationRefinement(
+    worktreeId: string,
+    input: CollaborationRefinementInput
+  ): Promise<CollaborationEntry>;
+  acknowledgeCollaboration(
+    worktreeId: string,
+    input: CollaborationAcknowledgementInput
+  ): Promise<CollaborationAcknowledgements>;
 };
 
 interface RegisterIpcHandlersOptions {
@@ -332,6 +352,38 @@ export const registerIpcHandlers = (
     async (_event, payload: OrchestratorCommentRequest) => {
       const canonical = resolveCanonical(payload.worktreeId);
       await orchestrator.addComment(canonical, payload.input);
+    }
+  );
+
+  ipcMain.handle(
+    IPCChannels.orchestratorGetCollaboration,
+    async (_event, payload: OrchestratorCollaborationRequest): Promise<CollaborationSnapshot | null> => {
+      const canonical = resolveCanonical(payload.worktreeId);
+      return orchestrator.getCollaboration(canonical);
+    }
+  );
+
+  ipcMain.handle(
+    IPCChannels.orchestratorSubmitRefinement,
+    async (_event, payload: OrchestratorSubmitRefinementRequest): Promise<CollaborationEntry> => {
+      const canonical = resolveCanonical(payload.worktreeId);
+      return orchestrator.submitCollaborationRefinement(canonical, payload.input);
+    }
+  );
+
+  ipcMain.handle(
+    IPCChannels.orchestratorAcknowledge,
+    async (_event, payload: OrchestratorAcknowledgeRequest): Promise<CollaborationAcknowledgements> => {
+      const canonical = resolveCanonical(payload.worktreeId);
+      return orchestrator.acknowledgeCollaboration(canonical, payload.input);
+    }
+  );
+
+  ipcMain.handle(
+    'orchestrator:update-task',
+    async (_event, payload: OrchestratorUpdateTaskRequest) => {
+      const canonical = resolveCanonical(payload.worktreeId);
+      await orchestrator.updateTask(canonical, payload.input);
     }
   );
 

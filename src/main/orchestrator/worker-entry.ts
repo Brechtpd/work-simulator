@@ -87,6 +87,11 @@ const handleRequest = async (request: OrchestratorWorkerRequest) => {
         sendResponse({ id: request.id, ok: true, result });
         break;
       }
+      case 'get-collaboration': {
+        const result = await coordinator.getCollaboration(request.worktreeId);
+        sendResponse({ id: request.id, ok: true, result });
+        break;
+      }
       case 'follow-up': {
         const result = await coordinator.submitFollowUp(request.worktreeId, request.input);
         sendResponse({ id: request.id, ok: true, result });
@@ -100,6 +105,21 @@ const handleRequest = async (request: OrchestratorWorkerRequest) => {
       case 'comment-task': {
         await coordinator.addComment(request.worktreeId, request.input);
         sendResponse({ id: request.id, ok: true });
+        break;
+      }
+      case 'update-task': {
+        await coordinator.updateTask(request.worktreeId, request.input);
+        sendResponse({ id: request.id, ok: true });
+        break;
+      }
+      case 'submit-refinement': {
+        const result = await coordinator.submitCollaborationRefinement(request.worktreeId, request.input);
+        sendResponse({ id: request.id, ok: true, result });
+        break;
+      }
+      case 'acknowledge-collaboration': {
+        const result = await coordinator.acknowledgeCollaboration(request.worktreeId, request.input);
+        sendResponse({ id: request.id, ok: true, result });
         break;
       }
       case 'start-workers': {

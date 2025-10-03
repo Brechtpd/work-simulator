@@ -8,6 +8,9 @@ import {
   type AgentGraphNodeView
 } from '../orchestrator/store';
 import type {
+  CollaborationAcknowledgements,
+  CollaborationEntry,
+  CollaborationSnapshot,
   ConversationEntry,
   OrchestratorBriefingInput,
   OrchestratorFollowUpInput,
@@ -18,6 +21,8 @@ import type {
 } from '@shared/orchestrator';
 import { AVAILABLE_MODELS, DEFAULT_COUNTS, DEFAULT_PRIORITY, type WorkerSpawnConfig } from '@shared/orchestrator-config';
 import { AgentFlowGraph } from './AgentFlowGraph';
+import { CollaborationTimeline } from './CollaborationTimeline';
+import { ConsensusStatusPanel } from './ConsensusStatusPanel';
 
 const EMPTY_TASKS: TaskRecord[] = [];
 const EMPTY_WORKERS: WorkerStatus[] = [];
@@ -39,6 +44,8 @@ const WORKER_TYPES: WorkerTypeDefinition[] = [
   { id: 'tester', label: 'Tester', roles: ['tester'], maxWorkers: 2 },
   { id: 'reviewer', label: 'Reviewer', roles: ['reviewer'], maxWorkers: 4 }
 ];
+
+const COLLAB_ROLES: WorkerRole[] = ['analyst_a', 'analyst_b', 'consensus_builder', 'implementer', 'tester', 'reviewer'];
 
 const ROLE_TO_TYPE = new Map<WorkerRole, WorkerTypeDefinition>();
 for (const definition of WORKER_TYPES) {
@@ -142,17 +149,22 @@ export const OrchestratorPane: React.FC<OrchestratorPaneProps> = ({
     submitFollowUp,
     approveTask,
     commentOnTask,
+    updateTask: updateTaskApi,
     startWorkers: startWorkersApi,
     configureWorkers: configureWorkersApi,
     stopRun: stopRunApi,
     openPath: openPathApi,
-    readFile: readFileApi
+    readFile: readFileApi,
+    refreshCollaboration,
+    submitRefinement,
+    acknowledgeCollaboration
   } = useOrchestratorStore();
   const run = orchestratorState?.run ?? null;
   const tasks = orchestratorState?.tasks ?? EMPTY_TASKS;
   const workers = orchestratorState?.workers ?? EMPTY_WORKERS;
   const conversations = orchestratorState?.conversations ?? [];
   const metadata = orchestratorState?.metadata;
+  const collaboration = orchestratorState?.collaboration ?? null;
 
   type WorkerTypeSettings = { count: number; modelPriority: string[] };
 
@@ -249,6 +261,81 @@ export const OrchestratorPane: React.FC<OrchestratorPaneProps> = ({
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
+  const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null);
+  const [entryDetails, setEntryDetails] = useState('');
+  const [entryDiff, setEntryDiff] = useState<string | null>(null);
+  const [entryLoading, setEntryLoading] = useState(false);
+  const [refinementAuthor, setRefinementAuthor] = useState('You');
+  const [refinementRole, setRefinementRole] = useState<WorkerRole>('analyst_a');
+  const [refinementSummary, setRefinementSummary] = useState('');
+  const [refinementDetails, setRefinementDetails] = useState('');
+  const [refinementPending, setRefinementPending] = useState(false);
+  const [refinementError, setRefinementError] = useState<string | null>(null);
+  const [ackBusyRole, setAckBusyRole] = useState<WorkerRole | null>(null);
+
+  useEffect(() => {
+    if (!collaboration || collaboration.timeline.length === 0) {
+      if (selectedEntryId !== null) {
+        setSelectedEntryId(null);
+        setEntryDetails('');
+        setEntryDiff(null);
+      }
+      return;
+    }
+    const currentExists = selectedEntryId
+      ? collaboration.timeline.some((entry) => entry.id === selectedEntryId)
+      : false;
+    if (currentExists) {
+      return;
+    }
+    const latest = [...collaboration.timeline].sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+    setSelectedEntryId(latest.id);
+  }, [collaboration, selectedEntryId]);
+
+  useEffect(() => {
+    if (!collaboration || !selectedEntryId) {
+      setEntryLoading(false);
+      setEntryDetails('');
+      setEntryDiff(null);
+      return;
+    }
+    const entry = collaboration.timeline.find((item) => item.id === selectedEntryId);
+    if (!entry) {
+      setEntryLoading(false);
+      setEntryDetails('');
+      setEntryDiff(null);
+      return;
+    }
+    const diffText = entry.diffArtifactId ? collaboration.diffs[entry.diffArtifactId]?.diffText ?? null : null;
+    setEntryDiff(diffText);
+    if (!entry.detailsPath) {
+      setEntryDetails('');
+      setEntryLoading(false);
+      return;
+    }
+    let canceled = false;
+    setEntryLoading(true);
+    readFileApi(worktreeId, entry.detailsPath)
+      .then((text) => {
+        if (!canceled) {
+          setEntryDetails(text ?? '');
+        }
+      })
+      .catch((error) => {
+        if (!canceled) {
+          const message = error instanceof Error ? error.message : String(error);
+          setEntryDetails(`Failed to load details: ${message}`);
+        }
+      })
+      .finally(() => {
+        if (!canceled) {
+          setEntryLoading(false);
+        }
+      });
+    return () => {
+      canceled = true;
+    };
+  }, [collaboration, readFileApi, selectedEntryId, worktreeId]);
   const [logViewer, setLogViewer] = useState<{
     title: string;
     path: string;
@@ -256,6 +343,14 @@ export const OrchestratorPane: React.FC<OrchestratorPaneProps> = ({
   } | null>(null);
   const [logViewerLoading, setLogViewerLoading] = useState(false);
   const [logViewerError, setLogViewerError] = useState<string | null>(null);
+  const [analystRebriefTask, setAnalystRebriefTask] = useState<TaskRecord | null>(null);
+  const [analystRebriefPrompt, setAnalystRebriefPrompt] = useState('');
+  const [analystRebriefSummary, setAnalystRebriefSummary] = useState<string | undefined>(undefined);
+  const [analystRebriefDetails, setAnalystRebriefDetails] = useState<string | undefined>(undefined);
+  const [analystRebriefOpen, setAnalystRebriefOpen] = useState(false);
+  const [analystRebriefPending, setAnalystRebriefPending] = useState(false);
+  const [analystRebriefError, setAnalystRebriefError] = useState<string | null>(null);
+  const analystDismissedReasonsRef = useRef<Map<string, string>>(new Map());
 
   const openRelativePath = useCallback(
     async (relativePath: string) => {
@@ -301,6 +396,43 @@ export const OrchestratorPane: React.FC<OrchestratorPaneProps> = ({
     setLogViewerError(null);
   }, []);
 
+  const handleAnalystModalClose = useCallback(() => {
+    if (analystRebriefTask) {
+      const reasonKey = `${analystRebriefTask.workerOutcome?.status ?? ''}|${analystRebriefTask.workerOutcome?.summary ?? ''}|${analystRebriefTask.workerOutcome?.details ?? ''}`;
+      analystDismissedReasonsRef.current.set(analystRebriefTask.id, reasonKey);
+    }
+    setAnalystRebriefOpen(false);
+    setAnalystRebriefTask(null);
+    setAnalystRebriefError(null);
+  }, [analystRebriefTask]);
+
+  const handleAnalystModalSubmit = useCallback(async () => {
+    if (!analystRebriefTask) {
+      return;
+    }
+    if (!updateTaskApi) {
+      setAnalystRebriefOpen(false);
+      setAnalystRebriefTask(null);
+      return;
+    }
+    setAnalystRebriefPending(true);
+    setAnalystRebriefError(null);
+    try {
+      await updateTaskApi(worktreeId, {
+        taskId: analystRebriefTask.id,
+        prompt: analystRebriefPrompt
+      });
+      const reasonKey = `${analystRebriefTask.workerOutcome?.status ?? ''}|${analystRebriefTask.workerOutcome?.summary ?? ''}|${analystRebriefTask.workerOutcome?.details ?? ''}`;
+      analystDismissedReasonsRef.current.set(analystRebriefTask.id, reasonKey);
+      setAnalystRebriefOpen(false);
+      setAnalystRebriefTask(null);
+    } catch (error) {
+      setAnalystRebriefError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setAnalystRebriefPending(false);
+    }
+  }, [analystRebriefTask, analystRebriefPrompt, updateTaskApi, worktreeId]);
+
   const bootstrappedRef = useRef(false);
 
   useEffect(() => {
@@ -322,6 +454,56 @@ export const OrchestratorPane: React.FC<OrchestratorPaneProps> = ({
     setError(null);
     setInfo(null);
   }, [visible, run?.runId]);
+
+  useEffect(() => {
+    const needingInfo = tasks
+      .filter((task) =>
+        (task.role === 'analyst_a' || task.role === 'analyst_b') && task.workerOutcome?.status === 'changes_requested'
+      )
+      .slice()
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    const activeIds = new Set(needingInfo.map((task) => task.id));
+    for (const key of Array.from(analystDismissedReasonsRef.current.keys())) {
+      if (!activeIds.has(key)) {
+        analystDismissedReasonsRef.current.delete(key);
+      }
+    }
+    if (needingInfo.length === 0) {
+      if (analystRebriefOpen) {
+        setAnalystRebriefOpen(false);
+      }
+      setAnalystRebriefTask(null);
+      return;
+    }
+    const candidate = needingInfo[0];
+    const reasonKey = `${candidate.workerOutcome?.status ?? ''}|${candidate.workerOutcome?.summary ?? ''}|${candidate.workerOutcome?.details ?? ''}`;
+    const dismissedKey = analystDismissedReasonsRef.current.get(candidate.id);
+    if (dismissedKey === reasonKey) {
+      return;
+    }
+    if (
+      analystRebriefOpen &&
+      analystRebriefTask &&
+      analystRebriefTask.id === candidate.id &&
+      analystRebriefTask.updatedAt === candidate.updatedAt
+    ) {
+      return;
+    }
+    setAnalystRebriefTask(candidate);
+    setAnalystRebriefPrompt(candidate.prompt ?? '');
+    setAnalystRebriefSummary(candidate.workerOutcome?.summary);
+    setAnalystRebriefDetails(candidate.workerOutcome?.details);
+    setAnalystRebriefError(null);
+    setAnalystRebriefPending(false);
+    setAnalystRebriefOpen(true);
+  }, [tasks, analystRebriefOpen, analystRebriefTask]);
+
+  const analystRebriefPromptDirty = analystRebriefTask ? analystRebriefPrompt !== analystRebriefTask.prompt : false;
+  const analystRebriefSaveDisabled =
+    analystRebriefPending ||
+    !analystRebriefTask ||
+    analystRebriefPrompt.trim().length === 0 ||
+    !analystRebriefPromptDirty;
 
   const groupedTasks = useMemo(() => {
     const byStatus = new Map<string, TaskRecord[]>();
@@ -355,6 +537,29 @@ export const OrchestratorPane: React.FC<OrchestratorPaneProps> = ({
     return Array.from(groups.entries());
   }, [activeWorkers]);
 
+  const selectedEntry = useMemo(() => {
+    if (!collaboration || !selectedEntryId) {
+      return null;
+    }
+    return collaboration.timeline.find((entry) => entry.id === selectedEntryId) ?? null;
+  }, [collaboration, selectedEntryId]);
+
+  const pendingRoles = useMemo(() => {
+    if (!collaboration) {
+      return [] as Array<{ role: WorkerRole; count: number }>;
+    }
+    const result: Array<{ role: WorkerRole; count: number }> = [];
+    for (const [role, ack] of Object.entries(collaboration.acknowledgements) as Array<[
+      WorkerRole,
+      CollaborationAcknowledgements[WorkerRole]
+    ]>) {
+      if (ack && ack.pendingEntryIds.length > 0) {
+        result.push({ role, count: ack.pendingEntryIds.length });
+      }
+    }
+    return result;
+  }, [collaboration]);
+
   const handleCountChange = useCallback((typeId: string, rawValue: number, maxWorkers: number) => {
     const normalized = Number.isFinite(rawValue)
       ? Math.min(maxWorkers, Math.max(0, Math.round(rawValue)))
@@ -382,6 +587,71 @@ export const OrchestratorPane: React.FC<OrchestratorPaneProps> = ({
       setBugHunterCount(clampBugHunterCount(normalized));
     }
   }, [mode, normalizePriority]);
+
+  const handleRefreshCollaboration = useCallback(() => {
+    void refreshCollaboration(worktreeId);
+  }, [refreshCollaboration, worktreeId]);
+
+  const handleAcknowledgeRole = useCallback(
+    async (role: WorkerRole) => {
+      if (!collaboration) {
+        return;
+      }
+      const ack = collaboration.acknowledgements[role];
+      if (!ack || ack.pendingEntryIds.length === 0) {
+        return;
+      }
+      setAckBusyRole(role);
+      setInfo(null);
+      setError(null);
+      try {
+        await acknowledgeCollaboration(worktreeId, { role, entryIds: ack.pendingEntryIds });
+        setInfo(`${ROLE_TO_TYPE.get(role)?.label ?? role} cleared ${ack.pendingEntryIds.length} pending update(s).`);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        setError(`Failed to acknowledge entries: ${message}`);
+      } finally {
+        setAckBusyRole(null);
+      }
+    },
+    [acknowledgeCollaboration, collaboration, worktreeId]
+  );
+
+  const handleSubmitRefinement = useCallback(
+    async () => {
+      if (!selectedEntry) {
+        setRefinementError('Select a timeline entry to refine.');
+        return;
+      }
+      if (!refinementSummary.trim() && !refinementDetails.trim()) {
+        setRefinementError('Provide at least a summary or details for the refinement.');
+        return;
+      }
+      setRefinementPending(true);
+      setRefinementError(null);
+      try {
+        const entry = await submitRefinement(worktreeId, {
+          baseEntryId: selectedEntry.id,
+          author: refinementAuthor.trim() || 'analyst',
+          role: refinementRole,
+          summary: refinementSummary.trim() || 'Refinement',
+          details: refinementDetails.trim() || undefined
+        });
+        if (entry && entry.id) {
+          setSelectedEntryId(entry.id);
+        }
+        setRefinementSummary('');
+        setRefinementDetails('');
+        setInfo('Refinement submitted.');
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        setRefinementError(message);
+      } finally {
+        setRefinementPending(false);
+      }
+    },
+    [refinementAuthor, refinementDetails, refinementRole, refinementSummary, selectedEntry, submitRefinement, worktreeId]
+  );
 
   const handleModelPriorityChange = useCallback((typeId: string, index: number, model: string) => {
     setWorkerTypeSettings((previous) => {
@@ -939,6 +1209,157 @@ const buildConfigPayload = useCallback((): WorkerSpawnConfig[] => {
 
             {GRAPH_ISOLATION_MODE ? null : (
               <>
+                {collaboration ? (
+                  <section className="orchestrator-pane__card orchestrator-pane__card--collaboration">
+                    <div className="orchestrator-pane__section-header">
+                      <h3>Collaboration</h3>
+                      <div className="orchestrator-pane__actions">
+                        <button
+                          type="button"
+                          className="orchestrator-pane__ghost-button"
+                          onClick={handleRefreshCollaboration}
+                          disabled={pending}
+                        >
+                          Refresh
+                        </button>
+                      </div>
+                    </div>
+                    <ConsensusStatusPanel signal={collaboration.consensus} />
+                    {pendingRoles.length > 0 ? (
+                      <div className="collaboration-acks">
+                        <h4>Pending acknowledgements</h4>
+                        <ul>
+                          {pendingRoles.map(({ role, count }) => (
+                            <li key={role}>
+                              <span>{ROLE_TO_TYPE.get(role)?.label ?? role}: {count}</span>
+                              <button
+                                type="button"
+                                onClick={() => void handleAcknowledgeRole(role)}
+                                disabled={ackBusyRole === role || pending}
+                              >
+                                {ackBusyRole === role ? 'Updating…' : 'Acknowledge all'}
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    ) : (
+                      <p className="collaboration-acks__clear">Everyone is up to date.</p>
+                    )}
+                    <div className="collaboration-grid">
+                      <div className="collaboration-grid__timeline">
+                        <CollaborationTimeline
+                          entries={collaboration.timeline}
+                          acknowledgements={collaboration.acknowledgements}
+                          selectedEntryId={selectedEntryId}
+                          onSelect={(entry) => {
+                            setSelectedEntryId(entry.id);
+                          }}
+                        />
+                      </div>
+                      <div className="collaboration-grid__details">
+                        {selectedEntry ? (
+                          <>
+                            <h4 className="collaboration-details__title">{selectedEntry.summary}</h4>
+                            <dl className="collaboration-details__meta">
+                              <div>
+                                <dt>Author</dt>
+                                <dd>{selectedEntry.author}</dd>
+                              </div>
+                              <div>
+                                <dt>Role</dt>
+                                <dd>{ROLE_TO_TYPE.get(selectedEntry.role)?.label ?? selectedEntry.role}</dd>
+                              </div>
+                              <div>
+                                <dt>Created</dt>
+                                <dd>{formatRelativeTime(selectedEntry.createdAt)}</dd>
+                              </div>
+                              {selectedEntry.refinementOf ? (
+                                <div>
+                                  <dt>Refines</dt>
+                                  <dd>{selectedEntry.refinementOf.sourceEntryId}</dd>
+                                </div>
+                              ) : null}
+                            </dl>
+                            <section className="collaboration-details__body">
+                              <h5>Details</h5>
+                              {entryLoading ? (
+                                <p>Loading entry…</p>
+                              ) : entryDetails ? (
+                                <pre className="collaboration-details__content">{entryDetails}</pre>
+                              ) : (
+                                <p>No additional details provided.</p>
+                              )}
+                            </section>
+                            {entryDiff ? (
+                              <section className="collaboration-details__diff">
+                                <h5>Diff</h5>
+                                <pre className="collaboration-details__diff-content">{entryDiff}</pre>
+                              </section>
+                            ) : null}
+                          </>
+                        ) : (
+                          <p className="collaboration-timeline__empty">Select a timeline entry to inspect details.</p>
+                        )}
+                        <section className="collaboration-refinement">
+                          <h4>Refine selected entry</h4>
+                          <label>
+                            Author
+                            <input
+                              type="text"
+                              value={refinementAuthor}
+                              onChange={(event) => setRefinementAuthor(event.target.value)}
+                              placeholder="Who is submitting this refinement?"
+                            />
+                          </label>
+                          <label>
+                            Role
+                            <select
+                              value={refinementRole}
+                              onChange={(event) => setRefinementRole(event.target.value as WorkerRole)}
+                            >
+                              {COLLAB_ROLES.map((role) => (
+                                <option key={role} value={role}>
+                                  {ROLE_TO_TYPE.get(role)?.label ?? role}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                          <label>
+                            Summary
+                            <input
+                              type="text"
+                              value={refinementSummary}
+                              onChange={(event) => setRefinementSummary(event.target.value)}
+                              placeholder="One-line summary"
+                            />
+                          </label>
+                          <label>
+                            Details
+                            <textarea
+                              rows={4}
+                              value={refinementDetails}
+                              onChange={(event) => setRefinementDetails(event.target.value)}
+                              placeholder="Outline the refinement or annotation"
+                            />
+                          </label>
+                          {refinementError ? (
+                            <p className="orchestrator-pane__error orchestrator-pane__error--inline">{refinementError}</p>
+                          ) : null}
+                          <div className="orchestrator-pane__actions">
+                            <button
+                              type="button"
+                              onClick={() => void handleSubmitRefinement()}
+                              disabled={refinementPending || !selectedEntry}
+                            >
+                              {refinementPending ? 'Submitting…' : 'Submit refinement'}
+                            </button>
+                          </div>
+                        </section>
+                      </div>
+                    </div>
+                  </section>
+                ) : null}
                 {renderWorkers()}
                 {renderTasks()}
                 {renderConversations()}
@@ -1095,6 +1516,61 @@ const buildConfigPayload = useCallback((): WorkerSpawnConfig[] => {
           </div>
         )}
       </div>
+      {analystRebriefOpen && analystRebriefTask ? (
+        <div className="modal-backdrop">
+          <div className="modal orchestrator-pane__rebrief-modal">
+            <header className="orchestrator-pane__rebrief-header">
+              <div>
+                <h3>Analyst needs more information</h3>
+                <p className="orchestrator-pane__meta orchestrator-pane__meta--muted">{analystRebriefTask.title}</p>
+              </div>
+              <button type="button" className="orchestrator-pane__ghost-button" onClick={handleAnalystModalClose} disabled={analystRebriefPending}>
+                Close
+              </button>
+            </header>
+            <div className="orchestrator-pane__rebrief-body">
+              <section className="orchestrator-pane__rebrief-reason">
+                <h4>Why they asked for changes</h4>
+                {analystRebriefSummary ? (
+                  <p className="orchestrator-pane__rebrief-summary">{analystRebriefSummary}</p>
+                ) : null}
+                {analystRebriefDetails ? (
+                  <pre className="orchestrator-pane__rebrief-details">{analystRebriefDetails}</pre>
+                ) : (
+                  <p className="orchestrator-pane__meta orchestrator-pane__meta--muted">No additional details provided.</p>
+                )}
+              </section>
+              <label className="orchestrator-pane__label" htmlFor="analyst-rebrief-prompt">
+                Update the analyst briefing
+              </label>
+              <textarea
+                id="analyst-rebrief-prompt"
+                className="orchestrator-pane__textarea orchestrator-pane__textarea--rebrief"
+                rows={12}
+                value={analystRebriefPrompt}
+                onChange={(event) => setAnalystRebriefPrompt(event.target.value)}
+                disabled={analystRebriefPending}
+              />
+              {analystRebriefError ? (
+                <p className="orchestrator-pane__error">{analystRebriefError}</p>
+              ) : null}
+            </div>
+            <footer className="orchestrator-pane__rebrief-footer">
+              <button type="button" className="orchestrator-pane__ghost-button" onClick={handleAnalystModalClose} disabled={analystRebriefPending}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="orchestrator-pane__primary-button"
+                onClick={handleAnalystModalSubmit}
+                disabled={analystRebriefSaveDisabled}
+              >
+                {analystRebriefPending ? 'Saving…' : 'Save briefing'}
+              </button>
+            </footer>
+          </div>
+        </div>
+      ) : null}
       {logViewer ? (
         <div className="modal-backdrop">
           <div className="modal orchestrator-pane__log-modal">

@@ -85,6 +85,9 @@ export class TesterExecutor implements CodexExecutor {
     if (!env.CODEX_REASONING_EFFORT) {
       env.CODEX_REASONING_EFFORT = 'low';
     }
+    if (!env.CODEX_UNSAFE_ALLOW_NO_SANDBOX) {
+      env.CODEX_UNSAFE_ALLOW_NO_SANDBOX = '1';
+    }
     return env;
   }
 }

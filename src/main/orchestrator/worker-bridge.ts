@@ -3,12 +3,18 @@ import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 import type {
+  CollaborationAcknowledgementInput,
+  CollaborationAcknowledgements,
+  CollaborationEntry,
+  CollaborationRefinementInput,
+  CollaborationSnapshot,
   OrchestratorEvent,
   OrchestratorBriefingInput,
-  OrchestratorFollowUpInput,
-  OrchestratorSnapshot,
-  OrchestratorRunSummary,
   OrchestratorCommentInput,
+  OrchestratorFollowUpInput,
+  OrchestratorRunSummary,
+  OrchestratorSnapshot,
+  OrchestratorTaskUpdateInput,
   WorkerRole
 } from '@shared/orchestrator';
 import type {
@@ -52,6 +58,13 @@ export class WorkerOrchestratorBridge {
       | null;
   }
 
+  async getCollaboration(worktreeId: string): Promise<CollaborationSnapshot | null> {
+    return (await this.sendRequest('get-collaboration', {
+      type: 'get-collaboration',
+      worktreeId
+    })) as CollaborationSnapshot | null;
+  }
+
   async startRun(
     worktreeId: string,
     worktreePath: string,
@@ -72,6 +85,32 @@ export class WorkerOrchestratorBridge {
       worktreeId,
       input
     })) as OrchestratorRunSummary;
+  }
+
+  async submitCollaborationRefinement(
+    worktreeId: string,
+    input: CollaborationRefinementInput
+  ): Promise<CollaborationEntry> {
+    return (await this.sendRequest('submit-refinement', {
+      type: 'submit-refinement',
+      worktreeId,
+      input
+    })) as CollaborationEntry;
+  }
+
+  async acknowledgeCollaboration(
+    worktreeId: string,
+    input: CollaborationAcknowledgementInput
+  ): Promise<CollaborationAcknowledgements> {
+    return (await this.sendRequest('acknowledge-collaboration', {
+      type: 'acknowledge-collaboration',
+      worktreeId,
+      input
+    })) as CollaborationAcknowledgements;
+  }
+
+  async updateTask(worktreeId: string, input: OrchestratorTaskUpdateInput): Promise<void> {
+    await this.sendRequest('update-task', { type: 'update-task', worktreeId, input });
   }
 
   async approveTask(worktreeId: string, taskId: string, approver: string): Promise<void> {

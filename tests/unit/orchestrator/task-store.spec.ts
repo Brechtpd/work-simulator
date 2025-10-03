@@ -139,6 +139,27 @@ describe('TaskStore workflow expansion', () => {
     expect(entries.some((entry) => entry.record.role === 'splitter')).toBe(true);
   });
 
+  it('updates task prompt', async () => {
+    const entries = await store.readTaskEntries({
+      worktreePath: tempDir,
+      tasksRoot,
+      conversationRoot
+    });
+    const target = entries[0];
+    const updated = await store.updateTask({
+      worktreePath: tempDir,
+      tasksRoot,
+      conversationRoot,
+      taskId: target.record.id,
+      patch: { prompt: 'Updated prompt body' }
+    });
+    expect(updated).not.toBeNull();
+    if (!updated) return;
+    expect(updated.prompt).toBe('Updated prompt body');
+    const payload = await readJson(target.filePath);
+    expect(payload.prompt).toBe('Updated prompt body');
+  });
+
   it('creates implementer tester reviewer after splitter completion', async () => {
     const entries = await store.readTaskEntries({
       worktreePath: tempDir,

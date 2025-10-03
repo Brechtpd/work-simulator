@@ -169,15 +169,59 @@ describe('WorktreeTerminalPane', () => {
     await waitFor(() => expect(api.startWorktreeTerminal).toHaveBeenCalled());
     await waitFor(() => expect(api.getTerminalSnapshot).toHaveBeenCalled());
 
+    mockTerminalHandle.write.mockClear();
     const payload: TerminalOutputPayload = {
       sessionId: descriptor.sessionId,
       worktreeId: worktree.id,
-      chunk: 'hello world'
+      chunk: 'hello world',
+      format: 'plain'
     };
     outputListeners.forEach((listener) => listener(payload));
 
     await waitFor(() => {
       expect(mockTerminalHandle.write).toHaveBeenCalledWith('hello world');
+    });
+  });
+
+  it('ignores worker-formatted payloads routed to the terminal', async () => {
+    const { api, outputListeners } = createApi();
+    render(<WorktreeTerminalPane api={api} worktree={worktree} active visible onNotification={() => {}} theme="light" />);
+
+    await waitFor(() => expect(api.startWorktreeTerminal).toHaveBeenCalled());
+    await waitFor(() => expect(api.getTerminalSnapshot).toHaveBeenCalled());
+
+    mockTerminalHandle.write.mockClear();
+    const payload: TerminalOutputPayload = {
+      sessionId: descriptor.sessionId,
+      worktreeId: worktree.id,
+      chunk: '{"status":"OK","summary":"Done"}',
+      format: 'worker-json'
+    };
+    outputListeners.forEach((listener) => listener(payload));
+
+    await waitFor(() => {
+      expect(mockTerminalHandle.write).not.toHaveBeenCalled();
+    });
+  });
+
+  it('writes JSON-looking chunks when flagged as plain output', async () => {
+    const { api, outputListeners } = createApi();
+    render(<WorktreeTerminalPane api={api} worktree={worktree} active visible onNotification={() => {}} theme="light" />);
+
+    await waitFor(() => expect(api.startWorktreeTerminal).toHaveBeenCalled());
+    await waitFor(() => expect(api.getTerminalSnapshot).toHaveBeenCalled());
+
+    mockTerminalHandle.write.mockClear();
+    const payload: TerminalOutputPayload = {
+      sessionId: descriptor.sessionId,
+      worktreeId: worktree.id,
+      chunk: '{"status":"OK","summary":"Done"}\n',
+      format: 'plain'
+    };
+    outputListeners.forEach((listener) => listener(payload));
+
+    await waitFor(() => {
+      expect(mockTerminalHandle.write).toHaveBeenCalledWith('{"status":"OK","summary":"Done"}\n');
     });
   });
 
@@ -289,7 +333,8 @@ describe('WorktreeTerminalPane', () => {
     const payload: TerminalOutputPayload = {
       sessionId: descriptor.sessionId,
       worktreeId: worktree.id,
-      chunk: 'buffered output\n'
+      chunk: 'buffered output\n',
+      format: 'plain'
     };
     outputListeners.forEach((listener) => listener(payload));
 

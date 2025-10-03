@@ -2,6 +2,11 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import type {
   AgentGraphNodeState,
+  CollaborationAcknowledgementInput,
+  CollaborationAcknowledgements,
+  CollaborationEntry,
+  CollaborationRefinementInput,
+  CollaborationSnapshot,
   OrchestratorBriefingInput,
   OrchestratorCommentInput,
   OrchestratorEvent,
@@ -9,15 +14,17 @@ import type {
   OrchestratorRunMode,
   OrchestratorRunSummary,
   OrchestratorSnapshot,
+  OrchestratorTaskUpdateInput,
   TaskRecord,
-  WorkerStatus,
-  WorkerRole
+  WorkerRole,
+  WorkerStatus
 } from '@shared/orchestrator';
 import { OrchestratorEventBus } from './event-bus';
 import { TaskStore } from './task-store';
 import { OrchestratorScheduler } from './scheduler';
 import { DEFAULT_COUNTS, DEFAULT_PRIORITY, WORKER_ROLES, type WorkerSpawnConfig } from '@shared/orchestrator-config';
 import { AGENT_GRAPH_PARENTS, AGENT_GRAPH_ROLES } from '@shared/orchestrator-graph';
+import { CollaborationStore } from './collaboration-store';
 
 type OrchestratorListener = Parameters<OrchestratorEventBus['subscribe']>[0];
 
@@ -49,6 +56,8 @@ export class OrchestratorCoordinator {
 
   private readonly scheduler: OrchestratorScheduler;
 
+  private readonly collaborationStore: CollaborationStore;
+
   private readonly taskWatchers = new Map<string, () => Promise<void>>();
 
   private readonly unsubscribeBus: () => void;
@@ -59,11 +68,13 @@ export class OrchestratorCoordinator {
       bus?: OrchestratorEventBus;
       taskStore?: TaskStore;
       scheduler?: OrchestratorScheduler;
+      collaborationStore?: CollaborationStore;
     }
   ) {
     this.bus = options?.bus ?? new OrchestratorEventBus();
     this.taskStore = options?.taskStore ?? new TaskStore();
     this.scheduler = options?.scheduler ?? new OrchestratorScheduler(this.bus);
+    this.collaborationStore = options?.collaborationStore ?? new CollaborationStore();
     this.unsubscribeBus = this.bus.subscribe((event) => {
       this.handleBusEvent(event);
     });
@@ -132,6 +143,11 @@ export class OrchestratorCoordinator {
     };
     await this.stopTaskWatcher(worktreeId);
     this.runs.set(worktreeId, state);
+    await this.collaborationStore.bootstrapRun({
+      worktreeId,
+      runId: run.runId,
+      runRoot
+    });
     const seeded =
       mode === 'bug_hunt'
         ? await this.taskStore.ensureBugHuntSeeds({
@@ -156,6 +172,7 @@ export class OrchestratorCoordinator {
     state.tasks = seeded;
     this.scheduler.notifyTasksUpdated(worktreeId, state.tasks);
     await this.ensureTaskWatcher(worktreeId, state);
+    await this.reconcileCollaboration(worktreeId, state);
     this.bus.publish({ kind: 'snapshot', worktreeId, snapshot: this.cloneSnapshot(state) });
     this.bus.publish({ kind: 'run-status', worktreeId, run: state.run });
     return run;
@@ -201,6 +218,32 @@ export class OrchestratorCoordinator {
     return state.run;
   }
 
+  async updateTask(worktreeId: string, input: OrchestratorTaskUpdateInput): Promise<TaskRecord> {
+    if (!input.taskId.trim()) {
+      throw new Error('Task id is required');
+    }
+    const state = this.requireRun(worktreeId);
+    const patch: { prompt?: string; title?: string } = {};
+    if (Object.prototype.hasOwnProperty.call(input, 'prompt')) {
+      patch.prompt = input.prompt;
+    }
+    if (Object.prototype.hasOwnProperty.call(input, 'title')) {
+      patch.title = input.title;
+    }
+    const record = await this.taskStore.updateTask({
+      worktreePath: state.worktreePath,
+      tasksRoot: state.paths.tasksRoot,
+      conversationRoot: state.paths.conversationRoot,
+      taskId: input.taskId.trim(),
+      patch
+    });
+    if (!record) {
+      throw new Error(`Task ${input.taskId} not found`);
+    }
+    await this.mergeTaskUpdate(state, record, worktreeId);
+    return record;
+  }
+
   async approveTask(worktreeId: string, taskId: string, approver: string): Promise<void> {
     const state = this.requireRun(worktreeId);
     if (!approver.trim()) {
@@ -231,6 +274,42 @@ export class OrchestratorCoordinator {
       input: { ...input, message: input.message.trim() }
     });
     this.bus.publish({ kind: 'conversation-appended', worktreeId, entry });
+  }
+
+  async getCollaboration(worktreeId: string): Promise<CollaborationSnapshot | null> {
+    const state = this.requireRun(worktreeId);
+    await this.collaborationStore.bootstrapRun({
+      worktreeId,
+      runId: state.run.runId,
+      runRoot: state.paths.runRoot
+    });
+    return this.collaborationStore.getSnapshot(worktreeId);
+  }
+
+  async submitCollaborationRefinement(
+    worktreeId: string,
+    input: CollaborationRefinementInput
+  ): Promise<CollaborationEntry> {
+    const state = this.requireRun(worktreeId);
+    const result = await this.collaborationStore.createRefinement(worktreeId, input, state.tasks);
+    if (!result) {
+      throw new Error('Collaboration refinement could not be recorded');
+    }
+    this.bus.publish({ kind: 'collaboration-updated', worktreeId, collaboration: result.snapshot });
+    return result.entry;
+  }
+
+  async acknowledgeCollaboration(
+    worktreeId: string,
+    input: CollaborationAcknowledgementInput
+  ): Promise<CollaborationAcknowledgements> {
+    const state = this.requireRun(worktreeId);
+    const result = await this.collaborationStore.acknowledge(worktreeId, input, state.tasks);
+    if (!result) {
+      throw new Error('Collaboration acknowledgement failed');
+    }
+    this.bus.publish({ kind: 'collaboration-updated', worktreeId, collaboration: result.snapshot });
+    return result.acknowledgements;
   }
 
   handleWorktreeRemoved(worktreeId: string): void {
@@ -266,6 +345,16 @@ export class OrchestratorCoordinator {
   }
 
   private cloneSnapshot(state: RunState): OrchestratorSnapshot {
+    const collaboration = this.collaborationStore.getSnapshot(state.run.worktreeId);
+    const clonedCollaboration: CollaborationSnapshot | undefined = collaboration
+      ? {
+          timeline: collaboration.timeline.map((entry) => ({ ...entry })),
+          diffs: { ...collaboration.diffs },
+          acknowledgements: { ...collaboration.acknowledgements },
+          consensus: { ...collaboration.consensus },
+          lastUpdatedAt: collaboration.lastUpdatedAt
+        }
+      : undefined;
     return {
       run: { ...state.run },
       tasks: state.tasks.map((task) => ({ ...task })),
@@ -278,7 +367,8 @@ export class OrchestratorCoordinator {
         agentStates: this.deriveAgentStates(state),
         mode: state.run.mode,
         bugHunterCount: state.run.bugHunterCount
-      }
+      },
+      collaboration: clonedCollaboration
     };
   }
 
@@ -353,6 +443,7 @@ export class OrchestratorCoordinator {
     }
     state.lastEventAt = new Date().toISOString();
     this.scheduler.notifyTasksUpdated(worktreeId, state.tasks);
+    await this.reconcileCollaboration(worktreeId, state);
     if (options?.publishSnapshot !== false) {
       this.bus.publish({ kind: 'snapshot', worktreeId, snapshot: this.cloneSnapshot(state) });
     }
@@ -381,6 +472,7 @@ export class OrchestratorCoordinator {
         }
         state.lastEventAt = new Date().toISOString();
         this.scheduler.notifyTasksUpdated(worktreeId, state.tasks);
+        await this.reconcileCollaboration(worktreeId, state);
         this.bus.publish({ kind: 'snapshot', worktreeId, snapshot: this.cloneSnapshot(state) });
       }
     );
@@ -426,6 +518,25 @@ export class OrchestratorCoordinator {
     state.workers = Array.from(current.values());
     state.implementerLockHeldBy = implementerLock;
     state.lastEventAt = new Date().toISOString();
+  }
+
+  private async reconcileCollaboration(worktreeId: string, state: RunState): Promise<void> {
+    try {
+      const snapshot = await this.collaborationStore.syncRun({
+        worktreeId,
+        runId: state.run.runId,
+        runRoot: state.paths.runRoot,
+        tasks: state.tasks
+      });
+      if (snapshot) {
+        this.bus.publish({ kind: 'collaboration-updated', worktreeId, collaboration: snapshot });
+      }
+    } catch (error) {
+      console.warn('[orchestrator] collaboration sync failed', {
+        worktreeId,
+        message: (error as Error).message
+      });
+    }
   }
 
   private async ensureWorkflowExpansion(worktreeId: string, state: RunState): Promise<TaskRecord[]> {

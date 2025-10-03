@@ -254,6 +254,49 @@ describe('CodexPane', () => {
     await screen.findByText('Session ID: hydrated-session-id');
   });
 
+  it('sorts session candidates by recency and preselects the newest', async () => {
+    const { api } = createRendererApi();
+    const listSessions = api.listCodexSessions as ReturnType<typeof vi.fn>;
+    listSessions.mockResolvedValue([
+      { id: 'older', mtimeMs: 1_000, preview: 'older preview' },
+      { id: 'newest', mtimeMs: 3_000, preview: 'newest preview' },
+      { id: 'middle', mtimeMs: 2_000, preview: 'middle preview' }
+    ]);
+
+    const session: DerivedCodexSession = {
+      status: 'running',
+      signature: 'sig-sort'
+    };
+
+    render(
+      <CodexPane
+        api={api}
+        bridge={null}
+        worktree={baseWorktree}
+        sessionWorktreeId="wt-main"
+        session={session}
+        active
+        visible
+        paneId="pane-sort"
+        onNotification={() => {}}
+        theme="light"
+      />
+    );
+
+    const button = screen.getByRole('button', { name: 'Switch Session' });
+    await act(async () => {
+      fireEvent.click(button);
+    });
+
+    await waitFor(() => expect(listSessions).toHaveBeenCalledWith('wt-main'));
+
+    const radios = await screen.findAllByRole('radio');
+    const values = radios.map((element) => (element as HTMLInputElement).value);
+
+    expect(values).toEqual(['newest', 'middle', 'older']);
+    expect((radios[0] as HTMLInputElement).checked).toBe(true);
+  });
+
   it('updates the footer immediately after a manual resume rescan', async () => {
     const { api } = createRendererApi();
     const refreshSessionId = api.refreshCodexSessionId as ReturnType<typeof vi.fn>;

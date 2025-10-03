@@ -8,7 +8,8 @@ import type {
   TerminalResizeRequest,
   TerminalSnapshot,
   TerminalDelta,
-  ThemePreference
+  ThemePreference,
+  TerminalOutputFormat
 } from '@shared/ipc';
 import { CodexTerminal, type CodexTerminalHandle } from './CodexTerminal';
 
@@ -116,8 +117,8 @@ export const WorktreeTerminalPane: React.FC<WorktreeTerminalPaneProps> = ({
   }, [handleTerminalScroll]);
 
   const writeToTerminal = useCallback(
-    (chunk: string) => {
-      if (!chunk) {
+    (chunk: string, format: TerminalOutputFormat = 'plain') => {
+      if (!chunk || format !== 'plain') {
         return;
       }
       const terminal = terminalRef.current;
@@ -143,7 +144,7 @@ export const WorktreeTerminalPane: React.FC<WorktreeTerminalPaneProps> = ({
     }
     const buffered = pendingOutputRef.current;
     pendingOutputRef.current = '';
-    writeToTerminal(buffered);
+    writeToTerminal(buffered, 'plain');
   }, [writeToTerminal]);
 
   const restoreViewport = useCallback(() => {
@@ -225,7 +226,7 @@ export const WorktreeTerminalPane: React.FC<WorktreeTerminalPaneProps> = ({
           if (chunk.id <= lastEventIdRef.current) {
             continue;
           }
-          writeToTerminal(chunk.data);
+          writeToTerminal(chunk.data, chunk.format ?? 'plain');
           lastEventIdRef.current = chunk.id;
         }
         if (response.lastEventId > lastEventIdRef.current) {
@@ -390,7 +391,7 @@ export const WorktreeTerminalPane: React.FC<WorktreeTerminalPaneProps> = ({
         }
         lastEventIdRef.current = payload.eventId;
       }
-      writeToTerminal(payload.chunk);
+      writeToTerminal(payload.chunk, payload.format ?? 'plain');
     });
 
     const unsubscribeExit = api.onTerminalExit((payload: TerminalExitPayload) => {

@@ -22,7 +22,13 @@ import type {
   OrchestratorFollowUpInput,
   OrchestratorRunSummary,
   OrchestratorSnapshot,
-  WorkerRole
+  WorkerRole,
+  OrchestratorTaskUpdateInput,
+  CollaborationSnapshot,
+  CollaborationRefinementInput,
+  CollaborationAcknowledgementInput,
+  CollaborationEntry,
+  CollaborationAcknowledgements
 } from './orchestrator';
 import type { WorkerSpawnConfig } from './orchestrator-config';
 
@@ -70,6 +76,7 @@ export interface RendererApi {
   submitOrchestratorFollowUp(worktreeId: string, input: OrchestratorFollowUpInput): Promise<OrchestratorRunSummary>;
   approveOrchestratorTask(worktreeId: string, taskId: string, approver: string): Promise<void>;
   commentOnOrchestratorTask(worktreeId: string, input: OrchestratorCommentInput): Promise<void>;
+  updateOrchestratorTask(worktreeId: string, input: OrchestratorTaskUpdateInput): Promise<void>;
   startOrchestratorWorkers(worktreeId: string, configs?: WorkerSpawnConfig[] | WorkerRole[]): Promise<void>;
   stopOrchestratorWorkers(worktreeId: string, roles?: WorkerRole[]): Promise<void>;
   configureOrchestratorWorkers(worktreeId: string, configs: WorkerSpawnConfig[]): Promise<void>;
@@ -77,4 +84,13 @@ export interface RendererApi {
   openOrchestratorPath(worktreeId: string, relativePath: string): Promise<string | null | void>;
   readOrchestratorFile(worktreeId: string, relativePath: string): Promise<string>;
   onOrchestratorEvent(callback: (event: OrchestratorEvent) => void): () => void;
+  getOrchestratorCollaboration(worktreeId: string): Promise<CollaborationSnapshot | null>;
+  submitOrchestratorRefinement(
+    worktreeId: string,
+    input: CollaborationRefinementInput
+  ): Promise<CollaborationEntry>;
+  acknowledgeOrchestratorEntries(
+    worktreeId: string,
+    input: CollaborationAcknowledgementInput
+  ): Promise<CollaborationAcknowledgements>;
 }

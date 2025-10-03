@@ -3,6 +3,12 @@ import type { RendererApi } from '@shared/api';
 import type { AgentGraphNodeState } from '@shared/orchestrator';
 import { AGENT_GRAPH_EDGES, AGENT_GRAPH_ROLES } from '@shared/orchestrator-graph';
 import type {
+  CollaborationAcknowledgementInput,
+  CollaborationAcknowledgements,
+  CollaborationEntry,
+  CollaborationRefinementInput,
+  CollaborationSnapshot,
+  DiffArtifact,
   ConversationEntry,
   OrchestratorBriefingInput,
   OrchestratorCommentInput,
@@ -38,6 +44,7 @@ interface OrchestratorWorktreeState {
     modelPriority?: Partial<Record<WorkerRole, string[]>>;
     agentStates?: Partial<Record<WorkerRole, AgentGraphNodeState>>;
   };
+  collaboration: CollaborationSnapshot | null;
 }
 
 interface PersistedRun {
@@ -84,8 +91,13 @@ const DEFAULT_WORKTREE_STATE: OrchestratorWorktreeState = {
   conversations: [],
   workerLogs: {},
   activity: [],
-  ready: false
+  ready: false,
+  collaboration: null
 };
+
+const EMPTY_TASKS: TaskRecord[] = [];
+const EMPTY_WORKERS: WorkerStatus[] = [];
+const EMPTY_WORKER_LOGS: Record<string, string> = {};
 
 const createFallbackRun = (worktreeId: string): OrchestratorRunSummary => {
   const now = new Date().toISOString();
@@ -144,6 +156,35 @@ const ensureMetadata = (
   return next;
 };
 
+const cloneCollaboration = (value?: CollaborationSnapshot | null): CollaborationSnapshot | null => {
+  if (!value) {
+    return null;
+  }
+  const timeline = value.timeline.map((entry) => ({ ...entry }));
+  const diffs: Record<string, DiffArtifact> = {};
+  for (const [key, diff] of Object.entries(value.diffs)) {
+    diffs[key] = { ...diff };
+  }
+  const acknowledgements: CollaborationAcknowledgements = {};
+  for (const [role, ack] of Object.entries(value.acknowledgements)) {
+    if (!ack) {
+      continue;
+    }
+    acknowledgements[role as WorkerRole] = {
+      pendingEntryIds: ack.pendingEntryIds.slice(),
+      acknowledgedEntryIds: ack.acknowledgedEntryIds.slice(),
+      lastAcknowledgedAt: ack.lastAcknowledgedAt
+    };
+  }
+  return {
+    timeline,
+    diffs,
+    acknowledgements,
+    consensus: { ...value.consensus },
+    lastUpdatedAt: value.lastUpdatedAt
+  };
+};
+
 const pushActivity = (
   existing: Array<{ id: string; occurredAt: string; kind: string; message: string }>,
   entry: { kind: string; message: string }
@@ -183,7 +224,8 @@ const cloneState = (value: OrchestratorWorktreeState): OrchestratorWorktreeState
   conversations: value.conversations.slice(),
   workerLogs: { ...value.workerLogs },
   activity: value.activity.slice(),
-  metadata: cloneMetadata(value.metadata)
+  metadata: cloneMetadata(value.metadata),
+  collaboration: cloneCollaboration(value.collaboration)
 });
 
 const ensureState = (
@@ -242,6 +284,7 @@ const reducer = (state: OrchestratorState, action: Action): OrchestratorState =>
         base.lastEventAt = action.snapshot.lastEventAt;
         base.error = undefined;
         base.metadata = ensureMetadata(action.snapshot.metadata);
+        base.collaboration = cloneCollaboration(action.snapshot.collaboration ?? null);
         base.activity = pushActivity(base.activity, {
           kind: 'snapshot',
           message: `Snapshot received (${action.snapshot.run.status})`
@@ -258,6 +301,7 @@ const reducer = (state: OrchestratorState, action: Action): OrchestratorState =>
         });
         base.lastEventAt = undefined;
         base.metadata = ensureMetadata();
+        base.collaboration = null;
       }
       nextWorktrees[action.worktreeId] = base;
       let nextPersisted = state.persistedRuns;
@@ -288,6 +332,7 @@ const reducer = (state: OrchestratorState, action: Action): OrchestratorState =>
             current.lastEventAt = event.snapshot.lastEventAt;
             current.error = undefined;
             current.metadata = ensureMetadata(event.snapshot.metadata);
+            current.collaboration = cloneCollaboration(event.snapshot.collaboration ?? null);
             current.activity = pushActivity(current.activity, {
               kind: 'snapshot',
               message: `Snapshot updated (${event.snapshot.run.status})`
@@ -299,6 +344,7 @@ const reducer = (state: OrchestratorState, action: Action): OrchestratorState =>
             current.workerLogs = {};
             current.lastEventAt = new Date().toISOString();
             current.metadata = ensureMetadata();
+            current.collaboration = null;
             current.activity = pushActivity(current.activity, {
               kind: 'stop',
               message: 'Run stopped'
@@ -307,15 +353,25 @@ const reducer = (state: OrchestratorState, action: Action): OrchestratorState =>
           mutated = true;
           break;
         }
+        case 'collaboration-updated': {
+          current.collaboration = cloneCollaboration(event.collaboration);
+          current.lastEventAt = new Date().toISOString();
+          current.activity = pushActivity(current.activity, {
+            kind: 'collaboration',
+            message: `Collaboration updated (${event.collaboration.timeline.length} entries)`
+          });
+          mutated = true;
+          break;
+        }
         case 'run-status': {
           current.ready = true;
           current.run = event.run;
           current.lastEventAt = event.run.updatedAt;
           current.error = undefined;
-           current.activity = pushActivity(current.activity, {
-             kind: 'run-status',
-             message: `Run status → ${event.run.status}`
-           });
+          current.activity = pushActivity(current.activity, {
+            kind: 'run-status',
+            message: `Run status → ${event.run.status}`
+          });
           mutated = true;
           break;
         }
@@ -474,12 +530,22 @@ interface OrchestratorContextValue {
   submitFollowUp: (worktreeId: string, input: OrchestratorFollowUpInput) => Promise<OrchestratorRunSummary>;
   approveTask: (worktreeId: string, taskId: string, approver: string) => Promise<void>;
   commentOnTask: (worktreeId: string, input: OrchestratorCommentInput) => Promise<void>;
+  updateTask: (worktreeId: string, input: OrchestratorTaskUpdateInput) => Promise<void>;
   startWorkers: (worktreeId: string, configs?: WorkerSpawnConfig[]) => Promise<void>;
   stopWorkers: (worktreeId: string, roles?: WorkerRole[]) => Promise<void>;
   configureWorkers: (worktreeId: string, configs: WorkerSpawnConfig[]) => Promise<void>;
   stopRun: (worktreeId: string) => Promise<void>;
   openPath: (worktreeId: string, relativePath: string) => Promise<void>;
   readFile: (worktreeId: string, relativePath: string) => Promise<string>;
+  refreshCollaboration: (worktreeId: string) => Promise<CollaborationSnapshot | null>;
+  submitRefinement: (
+    worktreeId: string,
+    input: CollaborationRefinementInput
+  ) => Promise<CollaborationEntry | null>;
+  acknowledgeCollaboration: (
+    worktreeId: string,
+    input: CollaborationAcknowledgementInput
+  ) => Promise<CollaborationAcknowledgements | null>;
 }
 
 const OrchestratorContext = createContext<OrchestratorContextValue | null>(null);
@@ -625,6 +691,16 @@ export const OrchestratorProvider: React.FC<OrchestratorProviderProps> = ({ api,
     [api]
   );
 
+  const updateTask = useCallback(
+    async (worktreeId: string, input: OrchestratorTaskUpdateInput) => {
+      if (!api.updateOrchestratorTask) {
+        return;
+      }
+      await api.updateOrchestratorTask(worktreeId, input);
+    },
+    [api]
+  );
+
   const startWorkers = useCallback(
     async (worktreeId: string, configs?: WorkerSpawnConfig[]) => {
       if (!api.startOrchestratorWorkers) {
@@ -687,6 +763,47 @@ export const OrchestratorProvider: React.FC<OrchestratorProviderProps> = ({ api,
     [api]
   );
 
+  const refreshCollaboration = useCallback(
+    async (worktreeId: string) => {
+      if (!api.getOrchestratorCollaboration) {
+        return null;
+      }
+      const snapshot = await api.getOrchestratorCollaboration(worktreeId);
+      if (snapshot) {
+        dispatch({
+          type: 'event',
+          event: { kind: 'collaboration-updated', worktreeId, collaboration: snapshot }
+        });
+      }
+      return snapshot;
+    },
+    [api]
+  );
+
+  const submitRefinement = useCallback(
+    async (worktreeId: string, input: CollaborationRefinementInput) => {
+      if (!api.submitOrchestratorRefinement) {
+        return null;
+      }
+      const entry = await api.submitOrchestratorRefinement(worktreeId, input);
+      await refreshCollaboration(worktreeId);
+      return entry;
+    },
+    [api, refreshCollaboration]
+  );
+
+  const acknowledgeCollaboration = useCallback(
+    async (worktreeId: string, input: CollaborationAcknowledgementInput) => {
+      if (!api.acknowledgeOrchestratorEntries) {
+        return null;
+      }
+      const acknowledgements = await api.acknowledgeOrchestratorEntries(worktreeId, input);
+      await refreshCollaboration(worktreeId);
+      return acknowledgements;
+    },
+    [api, refreshCollaboration]
+  );
+
   const value = useMemo<OrchestratorContextValue>(
     () => ({
       state,
@@ -695,12 +812,16 @@ export const OrchestratorProvider: React.FC<OrchestratorProviderProps> = ({ api,
       submitFollowUp,
       approveTask,
       commentOnTask,
+      updateTask,
       startWorkers,
       stopWorkers,
       configureWorkers,
       stopRun,
       openPath,
-      readFile
+      readFile,
+      refreshCollaboration,
+      submitRefinement,
+      acknowledgeCollaboration
     }),
     [
       approveTask,
@@ -713,6 +834,7 @@ export const OrchestratorProvider: React.FC<OrchestratorProviderProps> = ({ api,
       stopRun,
       stopWorkers,
       submitFollowUp,
+      updateTask,
       openPath,
       readFile
     ]
@@ -759,6 +881,17 @@ export const useOrchestratorWorkers = (worktreeId: string | null | undefined): W
   return state?.workers ?? [];
 };
 
+const sanitizeWorkerCount = (value: number | undefined, fallback: number): number => {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return fallback;
+  }
+  const normalized = Math.floor(value);
+  if (!Number.isFinite(normalized)) {
+    return fallback;
+  }
+  return Math.max(0, normalized);
+};
+
 const ROLE_LABELS: Record<WorkerRole, string> = {
   analyst_a: 'Analyst A',
   analyst_b: 'Analyst B',
@@ -770,7 +903,10 @@ const ROLE_LABELS: Record<WorkerRole, string> = {
 };
 
 export interface AgentGraphNodeView {
-  id: WorkerRole;
+  id: string;
+  workerId: string;
+  role: WorkerRole;
+  roleIndex: number;
   label: string;
   state: AgentGraphNodeState;
   status?: string;
@@ -784,8 +920,10 @@ export interface AgentGraphNodeView {
 
 export interface AgentGraphEdgeView {
   id: string;
-  source: WorkerRole;
-  target: WorkerRole;
+  source: string;
+  target: string;
+  sourceRole: WorkerRole;
+  targetRole: WorkerRole;
   status: 'inactive' | 'pending' | 'active' | 'done' | 'error';
 }
 
@@ -794,7 +932,6 @@ interface AgentGraphInput {
   workers: WorkerStatus[];
   agentStates?: Partial<Record<WorkerRole, AgentGraphNodeState>>;
   workerLogs?: Record<string, string>;
-  workerCounts?: Partial<Record<WorkerRole, number>>;
 }
 
 // Extract the latest "reasoning section" headline emitted by an agent
@@ -843,19 +980,39 @@ export const deriveAgentGraphView = ({ tasks, workers, agentStates, workerLogs, 
   nodes: AgentGraphNodeView[];
   edges: AgentGraphEdgeView[];
 } => {
-  const activeRoles = AGENT_GRAPH_ROLES.filter((role) => {
-    const configured = workerCounts?.[role] ?? DEFAULT_COUNTS[role] ?? 0;
-    if (configured > 0) {
-      return true;
+  const normalizedConfiguredCounts = new Map<WorkerRole, number>();
+  for (const role of AGENT_GRAPH_ROLES) {
+    const fallback = DEFAULT_COUNTS[role] ?? 0;
+    const normalized = sanitizeWorkerCount(workerCounts?.[role], fallback);
+    normalizedConfiguredCounts.set(role, normalized);
+  }
+
+  const tasksByRole = new Map<WorkerRole, TaskRecord[]>();
+  const tasksById = new Map<string, TaskRecord>();
+  for (const task of tasks) {
+    if (!tasksByRole.has(task.role)) {
+      tasksByRole.set(task.role, []);
     }
-    if (tasks.some((task) => task.role === role)) {
-      return true;
+    tasksByRole.get(task.role)!.push(task);
+    tasksById.set(task.id, task);
+  }
+  tasksByRole.forEach((entries) => entries.sort((a, b) => a.createdAt.localeCompare(b.createdAt)));
+
+  const workersByRole = new Map<WorkerRole, WorkerStatus[]>();
+  for (const worker of workers) {
+    if (!workersByRole.has(worker.role)) {
+      workersByRole.set(worker.role, []);
     }
-    return workers.some((worker) => worker.role === role);
-  });
+    workersByRole.get(worker.role)!.push(worker);
+  }
+  workersByRole.forEach((entries) => entries.sort((a, b) => a.id.localeCompare(b.id)));
+
+  const getRoleTasks = (role: WorkerRole): TaskRecord[] => tasksByRole.get(role) ?? [];
+  const getRoleWorkers = (role: WorkerRole): WorkerStatus[] => workersByRole.get(role) ?? [];
 
   const fallbackStateForRole = (role: WorkerRole): AgentGraphNodeState => {
-    const roleTasks = tasks.filter((task) => task.role === role);
+    const roleTasks = getRoleTasks(role);
+    const roleWorkers = getRoleWorkers(role);
     const statuses = roleTasks.map((task) => task.status);
     const hasBlocked = statuses.some((status) => status === 'blocked' || status === 'error');
     const hasChangesRequested = statuses.some((status) => status === 'changes_requested');
@@ -863,9 +1020,9 @@ export const deriveAgentGraphView = ({ tasks, workers, agentStates, workerLogs, 
     const hasReady = statuses.some((status) => status === 'ready');
     const hasInProgress = statuses.some((status) => status === 'in_progress');
     const allDone = roleTasks.length > 0 && statuses.every((status) => status === 'done' || status === 'approved');
-    const workerBusy = workers.some((worker) => worker.role === role && worker.state === 'working');
-    const workerClaiming = workers.some((worker) => worker.role === role && worker.state === 'claiming');
-    const workerHasTask = workers.some((worker) => worker.role === role && Boolean(worker.taskId));
+    const workerBusy = roleWorkers.some((worker) => worker.state === 'working');
+    const workerClaiming = roleWorkers.some((worker) => worker.state === 'claiming');
+    const workerHasTask = roleWorkers.some((worker) => Boolean(worker.taskId));
 
     if (hasBlocked || hasChangesRequested) {
       return 'error';
@@ -882,55 +1039,111 @@ export const deriveAgentGraphView = ({ tasks, workers, agentStates, workerLogs, 
     return 'idle';
   };
 
-const truncate = (value: string | undefined, limit = 160): string | undefined => {
-  if (!value) {
-    return undefined;
-  }
-  if (value.length <= limit) {
-    return value;
-  }
-  return `${value.slice(0, limit).trim()}…`;
-};
+  const activeRoles = AGENT_GRAPH_ROLES.filter((role) => {
+    const configured = normalizedConfiguredCounts.get(role) ?? 0;
+    if (configured > 0) {
+      return true;
+    }
+    if (getRoleTasks(role).length > 0) {
+      return true;
+    }
+    return getRoleWorkers(role).length > 0;
+  });
 
-const summarize = (value: string | undefined, limit = 45): string | undefined => {
-  if (!value) {
-    return undefined;
-  }
-  const plain = value
-    .replace(/\r?\n+/g, ' ')
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-    .replace(/[*_`]/g, '')
-    .replace(/^\s*[-•]\s*/, '')
-    .trim();
-  if (!plain) {
-    return undefined;
-  }
-  const words = plain.split(/\s+/).filter(Boolean);
-  const maxWords = 12;
-  const snippet = words.slice(0, maxWords).join(' ');
-  const result = snippet.trim();
-  return result.length > limit ? `${result.slice(0, limit - 1).trim()}…` : result;
-};
+  const truncate = (value: string | undefined, limit = 160): string | undefined => {
+    if (!value) {
+      return undefined;
+    }
+    if (value.length <= limit) {
+      return value;
+    }
+    return `${value.slice(0, limit).trim()}…`;
+  };
 
-const formatOutcomeStatus = (status: WorkerOutcomeStatus | undefined): string | undefined => {
-  if (!status) {
-    return undefined;
-  }
-  switch (status) {
-    case 'ok':
-      return 'OK';
-    case 'blocked':
-      return 'Blocked';
-    case 'changes_requested':
-    default:
-      return 'Changes requested';
-  }
-};
+  const summarize = (value: string | undefined, limit = 45): string | undefined => {
+    if (!value) {
+      return undefined;
+    }
+    const plain = value
+      .replace(/\r?\n+/g, ' ')
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+      .replace(/[*_`]/g, '')
+      .replace(/^\s*[-•]\s*/, '')
+      .trim();
+    if (!plain) {
+      return undefined;
+    }
+    const words = plain.split(/\s+/).filter(Boolean);
+    const maxWords = 12;
+    const snippet = words.slice(0, maxWords).join(' ');
+    const result = snippet.trim();
+    return result.length > limit ? `${result.slice(0, limit - 1).trim()}…` : result;
+  };
 
-  const nodes: AgentGraphNodeView[] = activeRoles.map((role) => {
-    const state = agentStates?.[role] ?? fallbackStateForRole(role);
-    const roleTasks = tasks.filter((task) => task.role === role);
-    const outcomeTask = roleTasks.reduce<TaskRecord | null>((latest, candidate) => {
+  const formatOutcomeStatus = (status: WorkerOutcomeStatus | undefined): string | undefined => {
+    if (!status) {
+      return undefined;
+    }
+    switch (status) {
+      case 'ok':
+        return 'OK';
+      case 'blocked':
+        return 'Blocked';
+      case 'changes_requested':
+      default:
+        return 'Changes requested';
+    }
+  };
+
+  const deriveSlotState = (worker: WorkerStatus | undefined, fallback: AgentGraphNodeState): AgentGraphNodeState => {
+    if (!worker) {
+      return fallback;
+    }
+    if (fallback === 'error' || worker.state === 'error') {
+      return 'error';
+    }
+    switch (worker.state) {
+      case 'working':
+      case 'claiming':
+        return 'active';
+      case 'waiting':
+        return 'pending';
+      case 'stopped':
+        return 'idle';
+      default:
+        return fallback;
+    }
+  };
+
+  const toEdgeStatus = (state: AgentGraphNodeState): AgentGraphEdgeView['status'] => {
+    switch (state) {
+      case 'active':
+        return 'active';
+      case 'done':
+        return 'done';
+      case 'error':
+        return 'error';
+      case 'pending':
+        return 'pending';
+      default:
+        return 'inactive';
+    }
+  };
+
+  const nodes: AgentGraphNodeView[] = [];
+  const nodesByRole = new Map<WorkerRole, AgentGraphNodeView[]>();
+
+  for (const role of activeRoles) {
+    const roleTasks = getRoleTasks(role);
+    const roleWorkers = getRoleWorkers(role);
+    const overrideState = agentStates?.[role];
+    const fallbackState = overrideState ?? fallbackStateForRole(role);
+    const configuredCount = normalizedConfiguredCounts.get(role) ?? 0;
+    const activeWorkerCount = roleWorkers.filter((worker) => worker.state !== 'stopped').length;
+    const taskSlots = roleTasks.length;
+    const baseCount = Math.max(configuredCount, roleWorkers.length, activeWorkerCount, taskSlots);
+    const nodeCount = Math.max(baseCount, fallbackState !== 'idle' ? 1 : 0);
+    const latestOutcomeTask = roleTasks.reduce<TaskRecord | null>((latest, candidate) => {
       if (!candidate.workerOutcome) {
         return latest;
       }
@@ -939,114 +1152,117 @@ const formatOutcomeStatus = (status: WorkerOutcomeStatus | undefined): string | 
       }
       return latest.updatedAt >= candidate.updatedAt ? latest : candidate;
     }, null);
-    const outcome = outcomeTask?.workerOutcome;
-    const outcomeStatus = outcome ? formatOutcomeStatus(outcome.status) : undefined;
-    const outcomeSummary = outcome?.summary ? summarize(outcome.summary, 160) : undefined;
-    const outcomeDetails = outcome?.details ? truncate(outcome.details, 160) : undefined;
-    const activeTask =
-      roleTasks.find((task) => task.status === 'in_progress') ??
-      roleTasks.find((task) => task.status === 'ready' || task.status === 'awaiting_review');
-    const worker = workers.find((item) => item.role === role && item.state === 'working')
-      ?? workers.find((item) => item.role === role);
-    const subtitle = truncate(activeTask?.title ?? (roleTasks.length > 0 ? `${roleTasks.length} task(s)` : undefined), 80);
-    let status: string | undefined;
-    let statusDetail: string | undefined;
-    if (state === 'active') {
-      status = truncate(worker?.description ?? (activeTask ? `Running ${activeTask.title}` : 'Running task'), 80);
-      // Prefer the latest agent reasoning headline from the worker log
-      const headline = extractReasoningHeadline(worker ? workerLogs?.[worker.id] : undefined);
-      if (headline) {
-        statusDetail = truncate(headline, 160);
-      }
-      if (worker?.startedAt) {
-        const elapsedMs = Date.now() - new Date(worker.startedAt).getTime();
-        if (!statusDetail && elapsedMs > 0) {
-          const minutes = Math.floor(elapsedMs / 60_000);
-          const seconds = Math.floor((elapsedMs % 60_000) / 1_000)
-            .toString()
-            .padStart(2, '0');
-          const durationLabel = `${minutes}m ${seconds}s`;
-          statusDetail = truncate(`${worker.description ?? activeTask?.title ?? 'Working'} (${durationLabel})`, 120);
-        }
-      }
-    } else if (state === 'pending') {
-      status = truncate(roleTasks.length > 0 ? `${roleTasks.length} task(s) queued` : 'Awaiting upstream', 60);
-    } else if (state === 'done') {
-      status = 'Completed';
-    } else if (state === 'error') {
-      status = 'Needs attention';
-    }
-
-    if (state !== 'active') {
-      status = outcomeStatus ?? status;
-      if (outcomeSummary) {
-        statusDetail = outcomeSummary;
-      }
-    }
-
-    const summaries = roleTasks
+    const fallbackOutcome = latestOutcomeTask?.workerOutcome;
+    const completedSummaries = roleTasks
       .filter((task) => task.summary && (task.status === 'done' || task.status === 'approved'))
       .map((task) => task.summary as string);
-    const summaryFallback = summarize(summaries[0]);
-    const summary = outcomeDetails ?? summaryFallback;
+    const summaryFallback = summarize(completedSummaries[0]);
 
-    const artifacts = roleTasks
-      .filter((task) => task.artifacts.length > 0 && (task.status === 'done' || task.status === 'approved'))
-      .map((task) => task.artifacts[0]);
-    const artifactPath = outcome?.documentPath ?? artifacts[0];
-    const conversationPath = roleTasks
-      .filter((task) => task.conversationPath)
-      .map((task) => task.conversationPath as string)[0];
+    for (let index = 0; index < Math.max(nodeCount, 1); index += 1) {
+      const worker = roleWorkers[index];
+      const assignedTask = worker?.taskId ? tasksById.get(worker.taskId) : undefined;
+      const fallbackTask = assignedTask ?? roleTasks[index] ?? roleTasks[roleTasks.length - 1];
+      const nodeOutcome = assignedTask?.workerOutcome ?? fallbackTask?.workerOutcome ?? fallbackOutcome;
+      const nodeState = overrideState ?? deriveSlotState(worker, fallbackState);
+      const workerId = worker?.id ?? `${role}-${index + 1}`;
 
-    const detail = roleTasks.length === 0 && state === 'pending' ? 'Waiting on upstream' : undefined;
-    const labelDetail = formatModelReasoningLabel(worker?.model, worker?.reasoningDepth);
-    const label = `${ROLE_LABELS[role] ?? role} (${labelDetail})`;
+      let status: string | undefined;
+      let statusDetail: string | undefined;
 
-    return {
-      id: role,
-      label,
-      state,
-      subtitle,
-      status,
-      statusDetail,
-      summary,
-      artifactPath,
-      conversationPath,
-      detail
-    } satisfies AgentGraphNodeView;
-  });
+      const headline = worker ? extractReasoningHeadline(workerLogs?.[worker.id]) : undefined;
+      const outcomeStatus = nodeOutcome ? formatOutcomeStatus(nodeOutcome.status) : undefined;
+      const outcomeSummary = nodeOutcome?.summary ? summarize(nodeOutcome.summary, 160) : undefined;
+      const outcomeDetails = nodeOutcome?.details ? truncate(nodeOutcome.details, 160) : undefined;
 
-  const stateByRole = new Map(nodes.map((node) => [node.id, node.state]));
+      if (nodeState === 'active') {
+        status = truncate(
+          worker?.description ?? (fallbackTask ? `Working on ${fallbackTask.title}` : 'Working task'),
+          80
+        );
+        if (headline) {
+          statusDetail = truncate(headline, 160);
+        }
+      } else if (nodeState === 'pending') {
+        status = truncate(
+          fallbackTask ? `Awaiting ${fallbackTask.title}` : 'Awaiting upstream',
+          80
+        );
+      } else if (nodeState === 'error') {
+        status = 'Needs attention';
+      } else if (nodeState === 'done') {
+        status = 'Completed';
+      } else {
+        status = worker ? 'Idle' : 'Unassigned';
+      }
 
-  const activeRoleSet = new Set(activeRoles);
-  const edges: AgentGraphEdgeView[] = AGENT_GRAPH_EDGES.filter(
-    (edge) => activeRoleSet.has(edge.source) && activeRoleSet.has(edge.target)
-  ).map((edge) => {
-    const sourceState = stateByRole.get(edge.source) ?? 'idle';
-    let status: AgentGraphEdgeView['status'];
-    switch (sourceState) {
-      case 'active':
-        status = 'active';
-        break;
-      case 'done':
-        status = 'done';
-        break;
-      case 'error':
-        status = 'error';
-        break;
-      case 'pending':
-        status = 'pending';
-        break;
-      default:
-        status = 'inactive';
+      if (nodeState !== 'active' && nodeOutcome) {
+        status = outcomeStatus ?? status;
+        if (outcomeSummary) {
+          statusDetail = outcomeSummary;
+        }
+      }
+
+      if (!statusDetail && headline) {
+        statusDetail = truncate(headline, 160);
+      }
+
+      const subtitle = truncate(
+        assignedTask?.title ?? fallbackTask?.title ?? (roleTasks.length > 0 ? `${roleTasks.length} task(s)` : undefined),
+        80
+      );
+      const summary = outcomeDetails ?? summaryFallback;
+      const artifactPath = nodeOutcome?.documentPath ?? assignedTask?.artifacts?.[0] ?? fallbackTask?.artifacts?.[0];
+      const conversationPath = assignedTask?.conversationPath ?? fallbackTask?.conversationPath;
+      const detail = !worker && nodeState === 'idle' ? 'Unassigned worker slot' : undefined;
+      const labelDetail = formatModelReasoningLabel(worker?.model, worker?.reasoningDepth);
+      const displayName = worker?.id ?? `${ROLE_LABELS[role] ?? role} #${index + 1}`;
+      const label = `${displayName} (${labelDetail})`;
+
+      const node: AgentGraphNodeView = {
+        id: `${role}-${index + 1}`,
+        workerId,
+        role,
+        roleIndex: index,
+        label,
+        state: nodeState,
+        subtitle,
+        status,
+        statusDetail,
+        summary,
+        artifactPath,
+        conversationPath,
+        detail
+      };
+
+      nodes.push(node);
+      if (!nodesByRole.has(role)) {
+        nodesByRole.set(role, []);
+      }
+      nodesByRole.get(role)!.push(node);
     }
-    return {
-      id: `${edge.source}-${edge.target}`,
-      source: edge.source,
-      target: edge.target,
-      status
-    } satisfies AgentGraphEdgeView;
-  });
+  }
+
+  const edges: AgentGraphEdgeView[] = [];
+  for (const edge of AGENT_GRAPH_EDGES) {
+    const sourceNodes = nodesByRole.get(edge.source);
+    const targetNodes = nodesByRole.get(edge.target);
+    if (!sourceNodes || sourceNodes.length === 0 || !targetNodes || targetNodes.length === 0) {
+      continue;
+    }
+    for (const sourceNode of sourceNodes) {
+      const status = toEdgeStatus(sourceNode.state);
+      for (const targetNode of targetNodes) {
+        edges.push({
+          id: `${sourceNode.id}__${targetNode.id}`,
+          source: sourceNode.id,
+          target: targetNode.id,
+          sourceRole: edge.source,
+          targetRole: edge.target,
+          status
+        });
+      }
+    }
+  }
 
   return { nodes, edges };
 };
@@ -1056,14 +1272,16 @@ export const useAgentGraph = (
 ): { nodes: AgentGraphNodeView[]; edges: AgentGraphEdgeView[] } => {
   const worktree = useOrchestratorWorktree(worktreeId);
 
-  return useMemo(() => {
-    const tasks = worktree?.tasks ?? [];
-    const workers = worktree?.workers ?? [];
-    const agentStates = worktree?.metadata?.agentStates;
-    const workerLogs = worktree?.workerLogs ?? {};
-    const workerCounts = worktree?.metadata?.workerCounts;
-    return deriveAgentGraphView({ tasks, workers, agentStates, workerLogs, workerCounts });
-  }, [worktree]);
+  const tasks = worktree?.tasks ?? EMPTY_TASKS;
+  const workers = worktree?.workers ?? EMPTY_WORKERS;
+  const agentStates = worktree?.metadata?.agentStates;
+  const workerLogs = worktree?.workerLogs ?? EMPTY_WORKER_LOGS;
+  const workerCounts = worktree?.metadata?.workerCounts;
+
+  return useMemo(
+    () => deriveAgentGraphView({ tasks, workers, agentStates, workerLogs, workerCounts }),
+    [tasks, workers, agentStates, workerLogs, workerCounts]
+  );
 };
 
 export const useOrchestratorRun = (worktreeId: string | null | undefined): OrchestratorRunSummary | null => {

@@ -1,10 +1,16 @@
 import type {
+  CollaborationAcknowledgementInput,
+  CollaborationAcknowledgements,
+  CollaborationEntry,
+  CollaborationRefinementInput,
+  CollaborationSnapshot,
   OrchestratorBriefingInput,
   OrchestratorCommentInput,
   OrchestratorEvent,
   OrchestratorFollowUpInput,
   OrchestratorRunSummary,
   OrchestratorSnapshot,
+  OrchestratorTaskUpdateInput,
   WorkerRole
 } from './orchestrator';
 import type { WorkerSpawnConfig } from './orchestrator-config';
@@ -32,9 +38,26 @@ export type OrchestratorWorkerRequest =
     }
   | {
       id: string;
+      type: 'get-collaboration';
+      worktreeId: string;
+    }
+  | {
+      id: string;
       type: 'follow-up';
       worktreeId: string;
       input: OrchestratorFollowUpInput;
+    }
+  | {
+      id: string;
+      type: 'submit-refinement';
+      worktreeId: string;
+      input: CollaborationRefinementInput;
+    }
+  | {
+      id: string;
+      type: 'acknowledge-collaboration';
+      worktreeId: string;
+      input: CollaborationAcknowledgementInput;
     }
   | {
       id: string;
@@ -48,6 +71,12 @@ export type OrchestratorWorkerRequest =
       type: 'comment-task';
       worktreeId: string;
       input: OrchestratorCommentInput;
+    }
+  | {
+      id: string;
+      type: 'update-task';
+      worktreeId: string;
+      input: OrchestratorTaskUpdateInput;
     }
   | {
       id: string;
@@ -81,7 +110,13 @@ export type OrchestratorWorkerResponse =
   | {
       id: string;
       ok: true;
-      result?: OrchestratorRunSummary | OrchestratorSnapshot | null;
+      result?:
+        | OrchestratorRunSummary
+        | OrchestratorSnapshot
+        | CollaborationSnapshot
+        | CollaborationEntry
+        | CollaborationAcknowledgements
+        | null;
     }
   | {
       id: string;

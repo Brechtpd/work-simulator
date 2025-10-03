@@ -26,6 +26,10 @@ type TerminalLifecycle = 'idle' | 'starting' | 'running' | 'exited';
 const buildResumeCommand = (sessionId: string | null | undefined): string | null =>
   sessionId ? `codex resume --yolo ${sessionId}` : null;
 
+function sortSessionsByRecency<T extends { mtimeMs: number }>(sessions: T[]): T[] {
+  return [...sessions].sort((a, b) => b.mtimeMs - a.mtimeMs);
+}
+
 const isScrolledToBottom = (terminal: CodexTerminalHandle | null): boolean => {
   if (!terminal) {
     return true;
@@ -92,8 +96,9 @@ export const CodexTerminalShellPane: React.FC<CodexTerminalShellPaneProps> = ({
     setSessionPickerError(null);
     try {
       const options = await api.listCodexSessions(resolvedWorktreeId);
-      setSessionChoices(options);
-      setSelectedSessionId(options[0]?.id ?? null);
+      const sorted = sortSessionsByRecency(options);
+      setSessionChoices(sorted);
+      setSelectedSessionId(sorted[0]?.id ?? null);
       setSessionSummaries({});
       setSessionSummariesLoading({});
     } catch (error) {
@@ -483,6 +488,9 @@ export const CodexTerminalShellPane: React.FC<CodexTerminalShellPaneProps> = ({
           return;
         }
       } else if (payload.paneId !== undefined) {
+        return;
+      }
+      if (payload.format && payload.format !== 'plain') {
         return;
       }
       writeChunk(payload.chunk);

@@ -1,9 +1,15 @@
 import type {
+  CollaborationAcknowledgementInput,
+  CollaborationAcknowledgements,
+  CollaborationEntry,
+  CollaborationRefinementInput,
+  CollaborationSnapshot,
   OrchestratorBriefingInput,
   OrchestratorCommentInput,
   OrchestratorFollowUpInput,
   OrchestratorRunSummary,
   OrchestratorSnapshot,
+  OrchestratorTaskUpdateInput,
   WorkerRole
 } from './orchestrator';
 
@@ -51,6 +57,10 @@ type IpcChannelMap = {
   orchestratorStopRun: 'orchestrator:stop-run';
   orchestratorOpenPath: 'orchestrator:open-path';
   orchestratorReadFile: 'orchestrator:read-file';
+  orchestratorUpdateTask: 'orchestrator:update-task';
+  orchestratorGetCollaboration: 'orchestrator:get-collaboration';
+  orchestratorSubmitRefinement: 'orchestrator:submit-refinement';
+  orchestratorAcknowledge: 'orchestrator:acknowledge';
 };
 
 export const IPCChannels: IpcChannelMap = {
@@ -96,7 +106,11 @@ export const IPCChannels: IpcChannelMap = {
   orchestratorConfigureWorkers: 'orchestrator:configure-workers',
   orchestratorStopRun: 'orchestrator:stop-run',
   orchestratorOpenPath: 'orchestrator:open-path',
-  orchestratorReadFile: 'orchestrator:read-file'
+  orchestratorReadFile: 'orchestrator:read-file',
+  orchestratorUpdateTask: 'orchestrator:update-task',
+  orchestratorGetCollaboration: 'orchestrator:get-collaboration',
+  orchestratorSubmitRefinement: 'orchestrator:submit-refinement',
+  orchestratorAcknowledge: 'orchestrator:acknowledge'
 };
 
 export const ORCHESTRATOR_OPEN_PATH_CHANNEL = IPCChannels.orchestratorOpenPath;
@@ -234,12 +248,15 @@ export interface WorktreeTerminalDescriptor {
   lastError?: string;
 }
 
+export type TerminalOutputFormat = 'plain' | 'worker-json';
+
 export interface TerminalOutputPayload {
   sessionId: string;
   worktreeId: string;
   chunk: string;
   paneId?: string;
   eventId?: number;
+  format?: TerminalOutputFormat;
 }
 
 export interface TerminalExitPayload {
@@ -260,6 +277,7 @@ export interface TerminalResizeRequest {
 export interface TerminalChunk {
   id: number;
   data: string;
+  format?: TerminalOutputFormat;
 }
 
 export interface TerminalSnapshot {
@@ -306,10 +324,29 @@ export interface OrchestratorCommentRequest {
   input: OrchestratorCommentInput;
 }
 
+export interface OrchestratorCollaborationRequest {
+  worktreeId: string;
+}
+
+export interface OrchestratorSubmitRefinementRequest {
+  worktreeId: string;
+  input: CollaborationRefinementInput;
+}
+
+export interface OrchestratorAcknowledgeRequest {
+  worktreeId: string;
+  input: CollaborationAcknowledgementInput;
+}
+
 export interface OrchestratorWorkersRequest {
   worktreeId: string;
   roles?: WorkerRole[];
   configs?: Array<{ role: WorkerRole; count: number; modelPriority: string[] }>;
+}
+
+export interface OrchestratorUpdateTaskRequest {
+  worktreeId: string;
+  input: OrchestratorTaskUpdateInput;
 }
 
 export interface OrchestratorSnapshotResponse {

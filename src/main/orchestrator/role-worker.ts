@@ -7,11 +7,13 @@ import type { TaskStatus, WorkerOutcomeDocument, WorkerRole, WorkerStatus } from
 import { OrchestratorEventBus } from './event-bus';
 import { TaskClaimStore, type ClaimedTask } from './task-claim-store';
 import type { CodexExecutor, ExecutionResult } from './codex-executor';
+import { parseStructuredWorkerOutcome } from './outcome-utils';
 import type { LoadTaskOptions } from './task-store';
 
 const POLL_INTERVAL_MS = 500;
 const HEARTBEAT_INTERVAL_MS = 2000;
 const LOG_TAIL_LIMIT = 4000;
+const DEFAULT_OUTCOME_SUMMARY = 'Task outcome recorded.';
 
 export interface WorktreeRuntimeContext {
   worktreeId: string;
@@ -201,16 +203,23 @@ export class RoleWorker extends EventEmitter {
 
   private async handleSuccess(claim: ClaimedTask, result: ExecutionResult): Promise<void> {
     try {
-      const persisted = await this.persistArtifacts(claim.entry.record.id, result);
-      const outcome = this.buildWorkerOutcome(result.outcome, persisted.outcomeDocumentPath, result.summary);
-      const statusOverride = this.determineStatusOverride(result);
+      const normalizedOutcome = this.normalizeOutcomeDocument(result.outcome, result.summary);
+      const normalizedSummary = normalizedOutcome.summary || result.summary;
+      const normalizedResult: ExecutionResult = {
+        ...result,
+        summary: normalizedSummary,
+        outcome: normalizedOutcome
+      };
+      const persisted = await this.persistArtifacts(claim.entry.record.id, normalizedResult);
+      const outcome = this.buildWorkerOutcome(normalizedOutcome, persisted.outcomeDocumentPath, normalizedSummary);
+      const statusOverride = this.determineStatusOverride(normalizedOutcome);
       const updates: {
         summary: string;
         artifacts: string[];
         workerOutcome: WorkerOutcomeDocument;
         status?: TaskStatus;
       } = {
-        summary: outcome.summary || result.summary,
+        summary: outcome.summary || normalizedSummary,
         artifacts: persisted.artifactPaths,
         workerOutcome: outcome
       };
@@ -290,13 +299,65 @@ export class RoleWorker extends EventEmitter {
     this.publishStatus({ logTail: next });
   }
 
+  private normalizeOutcomeDocument(
+    outcome: WorkerOutcomeDocument | undefined,
+    fallbackSummary?: string
+  ): WorkerOutcomeDocument {
+    const fallback = fallbackSummary?.trim();
+    const normalized: WorkerOutcomeDocument = {
+      status: outcome?.status ?? 'changes_requested',
+      summary: outcome?.summary?.trim() || fallback || DEFAULT_OUTCOME_SUMMARY
+    };
+    if (outcome?.details?.trim()) {
+      normalized.details = outcome.details.trim();
+    }
+    if (outcome?.documentPath) {
+      normalized.documentPath = outcome.documentPath;
+    }
+
+    const candidates = new Set<string>();
+    if (outcome?.summary) {
+      const trimmed = outcome.summary.trim();
+      if (trimmed) {
+        candidates.add(trimmed);
+      }
+    }
+    if (outcome?.details) {
+      const trimmed = outcome.details.trim();
+      if (trimmed) {
+        candidates.add(trimmed);
+      }
+    }
+    if (fallback) {
+      candidates.add(fallback);
+    }
+
+    for (const candidate of candidates) {
+      const structured = parseStructuredWorkerOutcome(candidate);
+      if (structured) {
+        normalized.status = structured.status;
+        normalized.summary = structured.summary.trim() || normalized.summary;
+        if (structured.details && structured.details.trim()) {
+          normalized.details = structured.details.trim();
+        }
+        break;
+      }
+    }
+
+    if (!normalized.summary || !normalized.summary.trim()) {
+      normalized.summary = DEFAULT_OUTCOME_SUMMARY;
+    }
+
+    return normalized;
+  }
+
   private buildWorkerOutcome(
     outcome: WorkerOutcomeDocument,
     documentPath?: string,
     fallbackSummary?: string
   ): WorkerOutcomeDocument {
     const summaryCandidate = outcome.summary?.trim() || fallbackSummary?.trim();
-    const summary = summaryCandidate && summaryCandidate.length > 0 ? summaryCandidate : 'Task outcome recorded.';
+    const summary = summaryCandidate && summaryCandidate.length > 0 ? summaryCandidate : DEFAULT_OUTCOME_SUMMARY;
     const normalized: WorkerOutcomeDocument = {
       status: outcome.status,
       summary
@@ -359,8 +420,8 @@ export class RoleWorker extends EventEmitter {
     this.heartbeatTimer = setTimeout(tick, HEARTBEAT_INTERVAL_MS);
   }
 
-  private determineStatusOverride(result: ExecutionResult): TaskStatus | undefined {
-    const status = result.outcome?.status;
+  private determineStatusOverride(outcome: WorkerOutcomeDocument | undefined): TaskStatus | undefined {
+    const status = outcome?.status;
     if (!status) {
       return undefined;
     }

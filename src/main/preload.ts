@@ -50,7 +50,10 @@ const IPCChannels = {
   orchestratorConfigureWorkers: 'orchestrator:configure-workers',
   orchestratorStopRun: 'orchestrator:stop-run',
   orchestratorOpenPath: 'orchestrator:open-path',
-  orchestratorReadFile: 'orchestrator:read-file'
+  orchestratorReadFile: 'orchestrator:read-file',
+  orchestratorGetCollaboration: 'orchestrator:get-collaboration',
+  orchestratorSubmitRefinement: 'orchestrator:submit-refinement',
+  orchestratorAcknowledge: 'orchestrator:acknowledge'
 } as const;
 
 const api: RendererApi = {
@@ -148,6 +151,11 @@ const api: RendererApi = {
       worktreeId,
       input
     }),
+  updateOrchestratorTask: (worktreeId, input) =>
+    ipcRenderer.invoke('orchestrator:update-task', {
+      worktreeId,
+      input
+    }) as Promise<void>,
   startOrchestratorWorkers: (worktreeId, payload) => {
     const body = Array.isArray(payload) && payload.length && typeof payload[0] === 'string'
       ? { roles: payload as string[] }
@@ -181,6 +189,20 @@ const api: RendererApi = {
       worktreeId,
       relativePath
     }) as Promise<string>,
+  getOrchestratorCollaboration: (worktreeId) =>
+    ipcRenderer.invoke(IPCChannels.orchestratorGetCollaboration, {
+      worktreeId
+    }),
+  submitOrchestratorRefinement: (worktreeId, input) =>
+    ipcRenderer.invoke(IPCChannels.orchestratorSubmitRefinement, {
+      worktreeId,
+      input
+    }),
+  acknowledgeOrchestratorEntries: (worktreeId, input) =>
+    ipcRenderer.invoke(IPCChannels.orchestratorAcknowledge, {
+      worktreeId,
+      input
+    }),
   onOrchestratorEvent: (callback: (event: OrchestratorEvent) => void) =>
     subscribe(IPCChannels.orchestratorEvent, callback)
 };

@@ -228,6 +228,69 @@ describe('RoleWorker', () => {
     await worker.stop();
   });
 
+  it('derives worker outcome status from structured summary payload', async () => {
+    const reviewDir = path.join(tasksRoot, 'review');
+    await mkdir(reviewDir, { recursive: true });
+    const taskId = 'REVIEW-STRUCTURED';
+    const taskPath = path.join(reviewDir, `${taskId}.json`);
+    const now = new Date().toISOString();
+    const reviewPayload = {
+      id: taskId,
+      epic: RUN_ID,
+      kind: 'review',
+      role: 'reviewer',
+      title: 'Structured reviewer validation',
+      prompt: 'Validate structured status propagation.',
+      status: 'ready',
+      cwd: '.',
+      depends_on: [],
+      approvals_required: 1,
+      approvals: [],
+      artifacts: [],
+      created_at: now,
+      updated_at: now
+    } as Record<string, unknown>;
+    await writeFile(taskPath, `${JSON.stringify(reviewPayload, null, 2)}\n`, 'utf8');
+
+    const structuredSummary = JSON.stringify({
+      status: 'OK',
+      summary: 'Worker usage now flows from the store into the workflow graph.',
+      details: 'Implementation verified.'
+    });
+
+    const executor = new ResolvingExecutor({
+      summary: structuredSummary,
+      artifacts: [],
+      outcome: {
+        status: 'changes_requested',
+        summary: structuredSummary
+      }
+    });
+
+    const worker = new RoleWorker({
+      role: 'reviewer',
+      bus,
+      claimStore,
+      executor,
+      context: context()
+    });
+
+    worker.start();
+
+    await waitFor(async () => {
+      const payload = await loadTaskPayload(taskPath);
+      return payload.status === 'approved';
+    });
+
+    const payload = await loadTaskPayload(taskPath);
+    const workerOutcome = payload.worker_outcome as { status?: string; summary?: string; details?: string } | undefined;
+    expect(workerOutcome?.status).toBe('ok');
+    expect(workerOutcome?.summary).toBe('Worker usage now flows from the store into the workflow graph.');
+    expect(workerOutcome?.details).toBe('Implementation verified.');
+
+    await worker.stop();
+  });
+
   it('marks tasks blocked when executor throws', async () => {
     const worker = new RoleWorker({
       role: 'analyst_b',

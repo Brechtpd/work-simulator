@@ -20,6 +20,90 @@ export interface WorkerOutcomeDocument {
   documentPath?: string;
 }
 
+export type CollaborationEntryKind =
+  | 'analysis_draft'
+  | 'analysis_refinement'
+  | 'consensus_update'
+  | 'implementation_update'
+  | 'tester_feedback'
+  | 'review_feedback'
+  | 'system';
+
+export interface RefinementLink {
+  sourceEntryId: string;
+  relationship: 'refines' | 'supersedes' | 'annotates';
+}
+
+export interface DiffArtifact {
+  id: string;
+  createdAt: string;
+  summary: string;
+  diffText: string;
+  beforePath?: string;
+  afterPath?: string;
+}
+
+export interface CollaborationEntry {
+  id: string;
+  runId: string;
+  taskId: string;
+  taskTitle: string;
+  author: string;
+  role: WorkerRole;
+  createdAt: string;
+  kind: CollaborationEntryKind;
+  summary: string;
+  detailsPath?: string;
+  diffArtifactId?: string;
+  refinementOf?: RefinementLink;
+  metadata?: Record<string, unknown>;
+}
+
+export interface AnalystAcknowledgementState {
+  pendingEntryIds: string[];
+  acknowledgedEntryIds: string[];
+  lastAcknowledgedAt?: string;
+}
+
+export type CollaborationAcknowledgements = Partial<Record<WorkerRole, AnalystAcknowledgementState>>;
+
+export type ConsensusState = 'pending' | 'in_discussion' | 'achieved';
+
+export interface ConsensusSignal {
+  status: ConsensusState;
+  updatedAt: string;
+  unresolved: string[];
+  summary?: string;
+}
+
+export interface CollaborationSnapshot {
+  timeline: CollaborationEntry[];
+  diffs: Record<string, DiffArtifact>;
+  acknowledgements: CollaborationAcknowledgements;
+  consensus: ConsensusSignal;
+  lastUpdatedAt: string;
+}
+
+export interface CollaborationRefinementInput {
+  baseEntryId: string;
+  author: string;
+  role: WorkerRole;
+  summary: string;
+  details?: string;
+  relationship?: RefinementLink['relationship'];
+}
+
+export interface CollaborationAcknowledgementInput {
+  role: WorkerRole;
+  entryIds: string[];
+}
+
+export interface OrchestratorTaskUpdateInput {
+  taskId: string;
+  prompt?: string;
+  title?: string;
+}
+
 export type TaskStatus =
   | 'ready'
   | 'in_progress'
@@ -107,6 +191,7 @@ export interface OrchestratorSnapshot {
     mode?: OrchestratorRunMode;
     bugHunterCount?: number;
   };
+  collaboration?: CollaborationSnapshot;
 }
 
 export interface OrchestratorBriefingInput {
@@ -176,6 +261,11 @@ export type OrchestratorEvent =
       kind: 'conversation-appended';
       worktreeId: string;
       entry: ConversationEntry;
+    }
+  | {
+      kind: 'collaboration-updated';
+      worktreeId: string;
+      collaboration: CollaborationSnapshot;
     }
   | {
       kind: 'error';

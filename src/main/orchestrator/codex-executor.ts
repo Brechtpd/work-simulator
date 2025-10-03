@@ -85,43 +85,126 @@ const stripCodeFence = (payload: string): string => {
   return trimmed;
 };
 
-const extractJsonCandidate = (payload: string): string | null => {
-  const stripped = stripCodeFence(payload);
-  if (!stripped) {
-    return null;
+const looksLikeJsonObject = (value: string): boolean => value.startsWith('{') && value.endsWith('}');
+
+const sanitizeText = (value: string | undefined): string => {
+  if (!value) {
+    return '';
   }
-  if (stripped.startsWith('{') && stripped.endsWith('}')) {
-    return stripped;
-  }
-  const firstBrace = stripped.indexOf('{');
-  const lastBrace = stripped.lastIndexOf('}');
-  if (firstBrace !== -1 && lastBrace !== -1 && lastBrace > firstBrace) {
-    return stripped.slice(firstBrace, lastBrace + 1);
-  }
-  return null;
+  return stripCodeFence(value);
 };
 
-const toWorkerOutcome = (message: string): WorkerOutcomeDocument => {
+const extractJsonObjects = (payload: string): string[] => {
+  const source = stripCodeFence(payload);
+  const results: string[] = [];
+  let depth = 0;
+  let start = -1;
+  let inString = false;
+  let escaping = false;
+
+  for (let index = 0; index < source.length; index += 1) {
+    const char = source[index];
+    if (inString) {
+      if (escaping) {
+        escaping = false;
+      } else if (char === '\\') {
+        escaping = true;
+      } else if (char === '"') {
+        inString = false;
+      }
+      continue;
+    }
+
+    if (char === '"') {
+      inString = true;
+      continue;
+    }
+
+    if (char === '{') {
+      if (depth === 0) {
+        start = index;
+      }
+      depth += 1;
+      continue;
+    }
+
+    if (char === '}') {
+      if (depth > 0) {
+        depth -= 1;
+        if (depth === 0 && start !== -1) {
+          results.push(source.slice(start, index + 1));
+          start = -1;
+        }
+      }
+    }
+  }
+
+  return results;
+};
+
+const parseOutcomeObject = (
+  record: Record<string, unknown>,
+  fallbackSummary: string,
+  depth: number
+): WorkerOutcomeDocument => {
+  if (depth > 4) {
+    return { status: 'changes_requested', summary: fallbackSummary };
+  }
+
+  const rawSummary = typeof record.summary === 'string' ? sanitizeText(record.summary) : '';
+  const rawDetails = typeof record.details === 'string' ? sanitizeText(record.details) : undefined;
+  let status = normalizeOutcomeStatus(record.status) ?? null;
+  let summary = rawSummary;
+  let details = rawDetails;
+
+  if (rawSummary && looksLikeJsonObject(rawSummary)) {
+    try {
+      const nested = JSON.parse(stripCodeFence(rawSummary)) as Record<string, unknown>;
+      const derived = parseOutcomeObject(nested, fallbackSummary, depth + 1);
+      status = derived.status ?? status;
+      summary = derived.summary ?? summary;
+      details = derived.details ?? details;
+    } catch (error) {
+      console.warn('[orchestrator] failed to parse nested outcome summary', {
+        message: (error as Error).message
+      });
+    }
+  }
+
+  if (!summary && typeof record.message === 'string') {
+    summary = sanitizeText(record.message);
+  }
+
+  const finalSummary = summary && looksLikeJsonObject(summary) ? fallbackSummary : summary || fallbackSummary;
+  const finalStatus = status ?? 'changes_requested';
+  const outcome: WorkerOutcomeDocument = {
+    status: finalStatus,
+    summary: finalSummary
+  };
+  if (details && details.length > 0) {
+    outcome.details = details;
+  }
+  return outcome;
+};
+
+export const deriveWorkerOutcomeFromMessage = (message: string): WorkerOutcomeDocument => {
   const fallbackSummary = message.trim() || DEFAULT_SUMMARY_FALLBACK;
-  const candidate = extractJsonCandidate(message);
-  if (candidate) {
+  const candidates = extractJsonObjects(message);
+  for (let index = candidates.length - 1; index >= 0; index -= 1) {
+    const candidate = sanitizeText(candidates[index]);
+    if (!candidate || !looksLikeJsonObject(candidate)) {
+      continue;
+    }
     try {
       const parsed = JSON.parse(candidate) as Record<string, unknown>;
-      const status = normalizeOutcomeStatus(parsed.status) ?? 'changes_requested';
-      const summaryRaw = typeof parsed.summary === 'string' ? parsed.summary.trim() : '';
-      const summary = summaryRaw || fallbackSummary;
-      const detailsRaw = typeof parsed.details === 'string' ? parsed.details.trim() : undefined;
-      return {
-        status,
-        summary,
-        details: detailsRaw
-      };
+      return parseOutcomeObject(parsed, fallbackSummary, 0);
     } catch (error) {
       console.warn('[orchestrator] failed to parse structured outcome', {
         message: (error as Error).message
       });
     }
   }
+
   const trimmed = message.trim();
   return {
     status: 'changes_requested',
@@ -243,7 +326,7 @@ export class CodexCliExecutor implements CodexExecutor {
 
         const parsed = parseCodexExecJson(stdout);
         const message = parsed.message?.trim() || stdout.trim() || DEFAULT_SUMMARY_FALLBACK;
-        const outcome = toWorkerOutcome(message);
+        const outcome = deriveWorkerOutcomeFromMessage(message);
         const artifactPath = this.buildArtifactPath(context);
         resolve({
           summary: outcome.summary,
@@ -280,6 +363,9 @@ export class CodexCliExecutor implements CodexExecutor {
     }
     if (!env.CODEX_REASONING_EFFORT) {
       env.CODEX_REASONING_EFFORT = 'low';
+    }
+    if (!env.CODEX_UNSAFE_ALLOW_NO_SANDBOX) {
+      env.CODEX_UNSAFE_ALLOW_NO_SANDBOX = '1';
     }
     return env;
   }

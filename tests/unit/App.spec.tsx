@@ -795,7 +795,8 @@ describe('App with project state', () => {
       terminalOutputListener?.({
         sessionId: 'terminal-1',
         worktreeId: worktree.id,
-        chunk: 'Reviewing and refining documentation and imports (6m 30s • Esc to interrupt)\n'
+        chunk: 'Reviewing and refining documentation and imports (6m 30s • Esc to interrupt)\n',
+        format: 'plain'
       });
     });
 
@@ -808,7 +809,8 @@ describe('App with project state', () => {
         sessionId: 'terminal-1',
         worktreeId: worktree.id,
         chunk:
-          "36 use alloy_signer::SignerSync;Identifying redundant import in tests(15m 10s • Esc to interrupt)▌Explain this codebase ⏎ send Ctrl+J newline Ctrl+T transcript Ctrl+C quit 208K tokens used 74% context left\n"
+          "36 use alloy_signer::SignerSync;Identifying redundant import in tests(15m 10s • Esc to interrupt)▌Explain this codebase ⏎ send Ctrl+J newline Ctrl+T transcript Ctrl+C quit 208K tokens used 74% context left\n",
+        format: 'plain'
       });
     });
 
@@ -821,13 +823,25 @@ describe('App with project state', () => {
         sessionId: 'terminal-1',
         worktreeId: worktree.id,
         chunk:
-          'make: *** [Makefile:440: clippy] Error 101Reviewing and refining documentation and imports(6m 30s • Esc to interrupt)\n'
+          'make: *** [Makefile:440: clippy] Error 101Reviewing and refining documentation and imports(6m 30s • Esc to interrupt)\n',
+        format: 'plain'
       });
     });
 
     expect(
       await screen.findByText('Error 101 Reviewing and refining documentation and imports', { exact: false })
     ).toBeInTheDocument();
+
+    await act(async () => {
+      terminalOutputListener?.({
+        sessionId: 'terminal-1',
+        worktreeId: worktree.id,
+        chunk: '{"status":"OK","summary":"ignore me"}\n',
+        format: 'worker-json'
+      });
+    });
+
+    expect(screen.queryByText('ignore me', { exact: false })).not.toBeInTheDocument();
   });
 
   it('renders the main project tab without showing the worktree prompt', async () => {
