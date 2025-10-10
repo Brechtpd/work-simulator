@@ -881,6 +881,8 @@ export const useOrchestratorWorkers = (worktreeId: string | null | undefined): W
   return state?.workers ?? [];
 };
 
+const isPeerReviewTask = (task: TaskRecord): boolean => task.kind === 'analysis_review';
+
 const sanitizeWorkerCount = (value: number | undefined, fallback: number): number => {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
     return fallback;
@@ -1136,11 +1138,15 @@ export const deriveAgentGraphView = ({ tasks, workers, agentStates, workerLogs, 
   for (const role of activeRoles) {
     const roleTasks = getRoleTasks(role);
     const roleWorkers = getRoleWorkers(role);
+    const peerReviewTasks = roleTasks.filter(isPeerReviewTask);
+    const primaryTasks = roleTasks.filter((task) => !isPeerReviewTask(task));
+    const pendingPeerReviews = peerReviewTasks.filter((task) => task.status === 'ready');
     const overrideState = agentStates?.[role];
     const fallbackState = overrideState ?? fallbackStateForRole(role);
     const configuredCount = normalizedConfiguredCounts.get(role) ?? 0;
     const activeWorkerCount = roleWorkers.filter((worker) => worker.state !== 'stopped').length;
-    const taskSlots = roleTasks.length;
+    const primaryTaskCount = primaryTasks.length > 0 ? primaryTasks.length : roleTasks.length;
+    const taskSlots = primaryTaskCount;
     const baseCount = Math.max(configuredCount, roleWorkers.length, activeWorkerCount, taskSlots);
     const nodeCount = Math.max(baseCount, fallbackState !== 'idle' ? 1 : 0);
     const latestOutcomeTask = roleTasks.reduce<TaskRecord | null>((latest, candidate) => {
@@ -1161,8 +1167,20 @@ export const deriveAgentGraphView = ({ tasks, workers, agentStates, workerLogs, 
     for (let index = 0; index < Math.max(nodeCount, 1); index += 1) {
       const worker = roleWorkers[index];
       const assignedTask = worker?.taskId ? tasksById.get(worker.taskId) : undefined;
-      const fallbackTask = assignedTask ?? roleTasks[index] ?? roleTasks[roleTasks.length - 1];
-      const nodeOutcome = assignedTask?.workerOutcome ?? fallbackTask?.workerOutcome ?? fallbackOutcome;
+      let fallbackTask: TaskRecord | undefined;
+      if (assignedTask) {
+        fallbackTask = assignedTask;
+      } else if (primaryTasks[index]) {
+        fallbackTask = primaryTasks[index];
+      } else if (primaryTasks.length > 0) {
+        fallbackTask = primaryTasks[primaryTasks.length - 1];
+      } else if (peerReviewTasks[index]) {
+        fallbackTask = peerReviewTasks[index];
+      } else if (peerReviewTasks.length > 0) {
+        fallbackTask = peerReviewTasks[peerReviewTasks.length - 1];
+      }
+      const activeTask = assignedTask ?? fallbackTask ?? peerReviewTasks[0] ?? roleTasks[0];
+      const nodeOutcome = assignedTask?.workerOutcome ?? activeTask?.workerOutcome ?? fallbackOutcome;
       const nodeState = overrideState ?? deriveSlotState(worker, fallbackState);
       const workerId = worker?.id ?? `${role}-${index + 1}`;
 
@@ -1173,22 +1191,50 @@ export const deriveAgentGraphView = ({ tasks, workers, agentStates, workerLogs, 
       const outcomeStatus = nodeOutcome ? formatOutcomeStatus(nodeOutcome.status) : undefined;
       const outcomeSummary = nodeOutcome?.summary ? summarize(nodeOutcome.summary, 160) : undefined;
       const outcomeDetails = nodeOutcome?.details ? truncate(nodeOutcome.details, 160) : undefined;
+      const reviewTarget = (
+        activeTask && isPeerReviewTask(activeTask) && activeTask.peerReview
+          ? tasksById.get(activeTask.peerReview.targetTaskId)
+          : undefined
+      );
+      const reviewLabel = reviewTarget?.title ?? activeTask?.peerReview?.targetTaskId;
 
       if (nodeState === 'active') {
-        status = truncate(
-          worker?.description ?? (fallbackTask ? `Working on ${fallbackTask.title}` : 'Working task'),
-          80
-        );
+        if (activeTask && isPeerReviewTask(activeTask) && reviewLabel) {
+          status = truncate(`Reviewing ${reviewLabel}`, 80);
+        } else {
+          status = truncate(
+            worker?.description ?? (activeTask ? `Working on ${activeTask.title}` : 'Working task'),
+            80
+          );
+        }
         if (headline) {
           statusDetail = truncate(headline, 160);
         }
       } else if (nodeState === 'pending') {
-        status = truncate(
-          fallbackTask ? `Awaiting ${fallbackTask.title}` : 'Awaiting upstream',
-          80
-        );
+        if (pendingPeerReviews.length > 0) {
+          const pendingTask = pendingPeerReviews[0];
+          const queuedTarget = pendingTask.peerReview
+            ? tasksById.get(pendingTask.peerReview.targetTaskId)
+            : undefined;
+          const queuedLabel = queuedTarget?.title ?? pendingTask.peerReview?.targetTaskId;
+          if (queuedLabel) {
+            status = 'Peer review queued';
+            statusDetail = truncate(queuedLabel, 160);
+          } else {
+            status = 'Peer review queued';
+          }
+        } else {
+          status = truncate(
+            activeTask ? `Awaiting ${activeTask.title}` : 'Awaiting upstream',
+            80
+          );
+        }
       } else if (nodeState === 'error') {
-        status = 'Needs attention';
+        if (activeTask && isPeerReviewTask(activeTask) && nodeOutcome?.status === 'changes_requested') {
+          status = 'Peer review changes requested';
+        } else {
+          status = 'Needs attention';
+        }
       } else if (nodeState === 'done') {
         status = 'Completed';
       } else {
@@ -1206,13 +1252,23 @@ export const deriveAgentGraphView = ({ tasks, workers, agentStates, workerLogs, 
         statusDetail = truncate(headline, 160);
       }
 
+      if (!statusDetail && reviewLabel) {
+        statusDetail = truncate(`Review target: ${reviewLabel}`, 160);
+      }
+
       const subtitle = truncate(
-        assignedTask?.title ?? fallbackTask?.title ?? (roleTasks.length > 0 ? `${roleTasks.length} task(s)` : undefined),
+        activeTask
+          ? isPeerReviewTask(activeTask) && reviewLabel
+            ? `Reviewing ${reviewLabel}`
+            : activeTask.title
+          : roleTasks.length > 0
+            ? `${roleTasks.length} task(s)`
+            : undefined,
         80
       );
       const summary = outcomeDetails ?? summaryFallback;
-      const artifactPath = nodeOutcome?.documentPath ?? assignedTask?.artifacts?.[0] ?? fallbackTask?.artifacts?.[0];
-      const conversationPath = assignedTask?.conversationPath ?? fallbackTask?.conversationPath;
+      const artifactPath = nodeOutcome?.documentPath ?? activeTask?.artifacts?.[0];
+      const conversationPath = assignedTask?.conversationPath ?? activeTask?.conversationPath;
       const detail = !worker && nodeState === 'idle' ? 'Unassigned worker slot' : undefined;
       const labelDetail = formatModelReasoningLabel(worker?.model, worker?.reasoningDepth);
       const displayName = worker?.id ?? `${ROLE_LABELS[role] ?? role} #${index + 1}`;

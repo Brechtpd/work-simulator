@@ -9,9 +9,15 @@ export type WorkerRole =
 
 export type AgentGraphNodeState = 'idle' | 'pending' | 'active' | 'done' | 'error';
 
-export type TaskKind = 'analysis' | 'consensus' | 'impl' | 'test' | 'review';
+export type TaskKind = 'analysis' | 'analysis_review' | 'consensus' | 'impl' | 'test' | 'review';
 
 export type WorkerOutcomeStatus = 'ok' | 'changes_requested' | 'blocked';
+
+export interface TaskPeerReviewMetadata {
+  targetTaskId: string;
+  targetRole: WorkerRole;
+  reviewerRole: WorkerRole;
+}
 
 export interface WorkerOutcomeDocument {
   status: WorkerOutcomeStatus;
@@ -128,6 +134,7 @@ export interface TaskRecord {
   approvals: string[];
   artifacts: string[];
   conversationPath?: string;
+  peerReview?: TaskPeerReviewMetadata;
   summary?: string;
   workerOutcome?: WorkerOutcomeDocument;
   assignee?: string;

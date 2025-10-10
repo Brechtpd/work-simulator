@@ -18,6 +18,7 @@ const makeTask = (overrides: Partial<TaskRecord>): TaskRecord => ({
   workerOutcome: overrides.workerOutcome,
   summary: overrides.summary,
   conversationPath: overrides.conversationPath,
+  peerReview: overrides.peerReview,
   createdAt: overrides.createdAt ?? new Date().toISOString(),
   updatedAt: overrides.updatedAt ?? new Date().toISOString()
 });
@@ -93,6 +94,79 @@ describe('deriveAgentGraphView', () => {
     expect(reviewerNode.statusDetail).toContain('Needs more tests');
     expect(reviewerNode.summary).toContain('Add regression coverage');
     expect(reviewerNode.artifactPath).toBe(outcome.documentPath);
+  });
+
+  it('does not inflate analyst slots when peer reviews exist', () => {
+    const now = new Date().toISOString();
+    const analysis = makeTask({
+      id: 'analysis-1',
+      role: 'analyst_a',
+      kind: 'analysis',
+      status: 'done',
+      createdAt: now,
+      updatedAt: now
+    });
+    const review = makeTask({
+      id: 'analysis-review-1',
+      role: 'analyst_a',
+      kind: 'analysis_review',
+      status: 'ready',
+      peerReview: { targetTaskId: 'analysis-1', targetRole: 'analyst_a', reviewerRole: 'analyst_a' },
+      createdAt: now,
+      updatedAt: now
+    });
+    const { nodes } = deriveAgentGraphView({
+      tasks: [analysis, review],
+      workers: [],
+      agentStates: undefined,
+      workerCounts: { analyst_a: 1 }
+    });
+    const analystNodes = nodes.filter((node) => node.role === 'analyst_a');
+    expect(analystNodes).toHaveLength(1);
+    expect(analystNodes[0].status).toBe('Peer review queued');
+    expect(analystNodes[0].statusDetail).toBeDefined();
+  });
+
+  it('highlights active peer reviews for analysts', () => {
+    const now = new Date().toISOString();
+    const analysis = makeTask({
+      id: 'analysis-1',
+      role: 'analyst_a',
+      kind: 'analysis',
+      status: 'done',
+      createdAt: now,
+      updatedAt: now
+    });
+    const review = makeTask({
+      id: 'analysis-review-1',
+      role: 'analyst_a',
+      kind: 'analysis_review',
+      status: 'in_progress',
+      peerReview: { targetTaskId: 'analysis-1', targetRole: 'analyst_a', reviewerRole: 'analyst_a' },
+      createdAt: now,
+      updatedAt: now
+    });
+    const worker = makeWorker({
+      id: 'analyst-1',
+      role: 'analyst_a',
+      state: 'working',
+      taskId: 'analysis-review-1',
+      description: 'Reviewing peer analysis'
+    });
+    const { nodes } = deriveAgentGraphView({
+      tasks: [analysis, review],
+      workers: [worker],
+      agentStates: undefined,
+      workerCounts: { analyst_a: 1 },
+      workerLogs: { 'analyst-1': '' }
+    });
+    const analystNode = nodes.find((node) => node.role === 'analyst_a');
+    expect(analystNode).toBeDefined();
+    if (!analystNode) {
+      return;
+    }
+    expect(analystNode.status).toContain('Reviewing');
+    expect(analystNode.subtitle).toContain('Reviewing');
   });
 
   it('renders one node per configured worker slot', () => {

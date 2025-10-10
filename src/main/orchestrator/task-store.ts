@@ -11,11 +11,12 @@ import type {
   TaskStatus,
   TaskKind,
   WorkerOutcomeDocument,
-  WorkerRole
+  WorkerRole,
+  TaskPeerReviewMetadata
 } from '@shared/orchestrator';
 
 import { parseStructuredWorkerOutcome } from './outcome-utils';
-const TASK_DIRECTORIES = ['analysis', 'consensus', 'impl', 'test', 'review', 'done', 'backlog'] as const;
+const TASK_DIRECTORIES = ['analysis', 'analysis-review', 'consensus', 'impl', 'test', 'review', 'done', 'backlog'] as const;
 
 type TaskDirectory = (typeof TASK_DIRECTORIES)[number];
 
@@ -44,6 +45,7 @@ interface TaskSeed {
   approvals_required: number;
   approvals: string[];
   artifacts: string[];
+  peer_review?: TaskPeerReviewMetadata;
 }
 
 const ensurePosix = (value: string): string => value.replace(/\\/g, '/');
@@ -62,7 +64,7 @@ const isTaskStatus = (value: unknown): value is TaskStatus =>
   ].includes(value);
 
 const isTaskKind = (value: unknown): value is TaskKind =>
-  typeof value === 'string' && ['analysis', 'consensus', 'impl', 'test', 'review'].includes(value);
+  typeof value === 'string' && ['analysis', 'analysis_review', 'consensus', 'impl', 'test', 'review'].includes(value);
 
 const isWorkerRole = (value: unknown): value is WorkerRole =>
   typeof value === 'string' &&
@@ -84,6 +86,25 @@ const readStringArray = (object: Record<string, unknown>, key: string): string[]
     return [];
   }
   return value.filter((item): item is string => typeof item === 'string');
+};
+
+const readPeerReviewMetadata = (object: Record<string, unknown>): TaskPeerReviewMetadata | undefined => {
+  const raw = (object as { peer_review?: unknown }).peer_review ?? (object as { peerReview?: unknown }).peerReview;
+  if (!raw || typeof raw !== 'object') {
+    return undefined;
+  }
+  const record = raw as Record<string, unknown>;
+  const targetTaskId = readString(record, 'target_task_id') ?? readString(record, 'targetTaskId');
+  const targetRoleValue = (record['target_role'] ?? record['targetRole']) as unknown;
+  const reviewerRoleValue = (record['reviewer_role'] ?? record['reviewerRole']) as unknown;
+  if (!targetTaskId || !isWorkerRole(targetRoleValue) || !isWorkerRole(reviewerRoleValue)) {
+    return undefined;
+  }
+  return {
+    targetTaskId,
+    targetRole: targetRoleValue,
+    reviewerRole: reviewerRoleValue
+  };
 };
 
 export class TaskStore {
@@ -232,58 +253,89 @@ export class TaskStore {
     guidance?: string;
     epicId?: string | null;
     analysisCount?: number;
+    analystRoleCounts?: Partial<Record<WorkerRole, number>>;
   }): Promise<TaskRecord[]> {
     const analysisRoot = path.join(params.tasksRoot, 'analysis');
     await fs.mkdir(analysisRoot, { recursive: true });
-    const buckets: Array<{ role: WorkerRole; title: string }> = [
-      { role: 'analyst_a', title: 'Analyst A — requirements draft' },
-      { role: 'analyst_b', title: 'Analyst B — requirements draft' }
-    ];
-    const targetCount = Math.max(1, Math.min(params.analysisCount ?? buckets.length, buckets.length));
-    const created: TaskRecord[] = [];
-    const now = new Date().toISOString();
-    for (const bucket of buckets.slice(0, targetCount)) {
-      const suffix = bucket.role === 'analyst_a' ? 'A' : 'B';
-      const taskId = `ANALYSIS-${params.runId}-${suffix}`;
-      const fileName = `${taskId}.json`;
-      const filePath = path.join(analysisRoot, fileName);
-      if (await this.exists(filePath)) {
-        continue;
+
+    const sanitize = (value: number | undefined): number => {
+      if (value == null || Number.isNaN(value)) {
+        return 0;
       }
-      const prompt = this.buildAnalysisPrompt({
-        role: bucket.role,
-        description: params.description,
-        guidance: params.guidance
-      });
-      const payload = {
-        id: taskId,
-        epic: params.epicId ?? params.runId,
-        kind: 'analysis',
-        role: bucket.role,
-        title: bucket.title,
-        prompt,
-        status: 'ready',
-        cwd: '.',
-        depends_on: [],
-        approvals_required: 0,
-        approvals: [],
-        artifacts: [],
-        created_at: now,
-        updated_at: now
-      } as Record<string, unknown>;
-      await this.writeTaskFile(filePath, payload);
-      const record = this.toTaskRecord(payload, {
-        worktreePath: params.worktreePath,
-        fileName,
-        directory: 'analysis',
-        filePath,
-        tasksRoot: params.tasksRoot,
-        conversationRoot: params.conversationRoot
-      });
-      if (record) {
-        created.push(record.record);
+      return Math.max(0, Math.floor(value));
+    };
+
+    const counts: Record<'analyst_a' | 'analyst_b', number> = {
+      analyst_a: sanitize(params.analystRoleCounts?.analyst_a),
+      analyst_b: sanitize(params.analystRoleCounts?.analyst_b)
+    };
+
+    if (counts.analyst_a + counts.analyst_b === 0) {
+      const fallbackTotal = Math.max(2, Math.floor(params.analysisCount ?? 2));
+      for (let index = 0; index < fallbackTotal; index += 1) {
+        if (index % 2 === 0) {
+          counts.analyst_a += 1;
+        } else {
+          counts.analyst_b += 1;
+        }
       }
     }
+
+    const created: TaskRecord[] = [];
+    const now = new Date().toISOString();
+
+    const roleConfigs: Array<{ role: 'analyst_a' | 'analyst_b'; baseSuffix: string; baseTitle: string }> = [
+      { role: 'analyst_a', baseSuffix: 'A', baseTitle: 'Analyst A — requirements draft' },
+      { role: 'analyst_b', baseSuffix: 'B', baseTitle: 'Analyst B — requirements draft' }
+    ];
+
+    for (const config of roleConfigs) {
+      const count = counts[config.role];
+      for (let index = 0; index < count; index += 1) {
+        const suffix = index === 0 ? config.baseSuffix : `${config.baseSuffix}${index + 1}`;
+        const taskId = `ANALYSIS-${params.runId}-${suffix}`;
+        const fileName = `${taskId}.json`;
+        const filePath = path.join(analysisRoot, fileName);
+        if (await this.exists(filePath)) {
+          continue;
+        }
+        const prompt = this.buildAnalysisPrompt({
+          role: config.role,
+          description: params.description,
+          guidance: params.guidance
+        });
+        const title = index === 0 ? config.baseTitle : `${config.baseTitle} (#${index + 1})`;
+        const payload = {
+          id: taskId,
+          epic: params.epicId ?? params.runId,
+          kind: 'analysis',
+          role: config.role,
+          title,
+          prompt,
+          status: 'ready',
+          cwd: '.',
+          depends_on: [],
+          approvals_required: 0,
+          approvals: [],
+          artifacts: [],
+          created_at: now,
+          updated_at: now
+        } as Record<string, unknown>;
+        await this.writeTaskFile(filePath, payload);
+        const record = this.toTaskRecord(payload, {
+          worktreePath: params.worktreePath,
+          fileName,
+          directory: 'analysis',
+          filePath,
+          tasksRoot: params.tasksRoot,
+          conversationRoot: params.conversationRoot
+        });
+        if (record) {
+          created.push(record.record);
+        }
+      }
+    }
+
     return created;
   }
 
@@ -387,6 +439,13 @@ export class TaskStore {
     };
 
     await ensure((tasks) =>
+      this.ensureAnalysisReviewTasks({
+        ...params,
+        tasks
+      })
+    );
+
+    await ensure((tasks) =>
       this.ensureConsensusTask({
         ...params,
         tasks
@@ -420,6 +479,103 @@ export class TaskStore {
     return entries;
   }
 
+  private async ensureAnalysisReviewTasks(params: {
+    worktreePath: string;
+    tasksRoot: string;
+    conversationRoot: string;
+    runId: string;
+    tasks: TaskRecord[];
+    description?: string;
+    guidance?: string;
+  }): Promise<TaskRecord[] | null> {
+    const analyses = params.tasks
+      .filter((task) =>
+        task.kind === 'analysis' &&
+        (task.role === 'analyst_a' || task.role === 'analyst_b') &&
+        task.status !== 'in_progress' &&
+        task.status !== 'ready'
+      )
+      .sort((a, b) => a.id.localeCompare(b.id));
+    if (analyses.length < 2) {
+      return null;
+    }
+
+    const existingReviews = new Set(
+      params.tasks
+        .filter((task) => task.kind === 'analysis_review')
+        .map((task) => task.id)
+    );
+
+    const reviewRoot = path.join(params.tasksRoot, 'analysis-review');
+    await fs.mkdir(reviewRoot, { recursive: true });
+
+    const created: TaskRecord[] = [];
+
+    const describeAnalysis = (taskId: string): string => {
+      const prefix = `ANALYSIS-${params.runId}-`;
+      const index = taskId.indexOf(prefix);
+      if (index === -1) {
+        return taskId;
+      }
+      return taskId.slice(index + prefix.length);
+    };
+
+    for (let index = 0; index < analyses.length; index += 1) {
+      const reviewer = analyses[index];
+      const target = analyses[(index + 1) % analyses.length];
+      if (reviewer.id === target.id) {
+        continue;
+      }
+      const reviewerSuffix = describeAnalysis(reviewer.id);
+      const targetSuffix = describeAnalysis(target.id);
+      const reviewId = `ANALYSIS-REVIEW-${params.runId}-${reviewerSuffix}-OF-${targetSuffix}`;
+      if (existingReviews.has(reviewId)) {
+        continue;
+      }
+      const prompt = this.buildAnalysisReviewPrompt({
+        runId: params.runId,
+        reviewer,
+        target,
+        description: params.description,
+        guidance: params.guidance
+      });
+      const seed: TaskSeed = {
+        id: reviewId,
+        epic: reviewer.epicId,
+        kind: 'analysis_review',
+        role: reviewer.role,
+        title: `Peer review — ${target.title}`,
+        prompt,
+        status: 'ready',
+        cwd: '.',
+        depends_on: [],
+        approvals_required: 0,
+        approvals: [],
+        artifacts: [],
+        peer_review: {
+          targetTaskId: target.id,
+          targetRole: target.role,
+          reviewerRole: reviewer.role
+        }
+      };
+      const record = await this.writeTaskIfMissing({
+        directory: 'analysis-review',
+        tasksRoot: params.tasksRoot,
+        worktreePath: params.worktreePath,
+        conversationRoot: params.conversationRoot,
+        payload: seed
+      });
+      if (record) {
+        created.push(record);
+      }
+    }
+
+    if (created.length === 0) {
+      return null;
+    }
+    return created;
+  }
+
   private async ensureConsensusTask(params: {
     worktreePath: string;
     tasksRoot: string;
@@ -446,6 +602,14 @@ export class TaskStore {
     if (existing || analysesDone.length < requiredAnalyses) {
       return null;
     }
+    const reviewTasks = params.tasks.filter((task) => task.kind === 'analysis_review');
+    if (reviewTasks.length > 0) {
+      const reviewsDone = reviewTasks.filter((task) => task.status === 'done' || task.status === 'approved');
+      if (reviewsDone.length < reviewTasks.length) {
+        return null;
+      }
+    }
+
     const consensusId = `CONSENSUS-${params.runId}`;
     const dependsOn = analysesDone.map((task) => task.id);
     const prompt = this.buildConsensusPrompt({
@@ -660,7 +824,8 @@ export class TaskStore {
   }): Promise<boolean> {
     let mutated = false;
     for (const task of params.tasks) {
-      if (task.kind !== 'review' || task.status !== 'changes_requested') {
+      const isReviewKind = task.kind === 'review' || task.kind === 'analysis_review';
+      if (!isReviewKind || task.status !== 'changes_requested') {
         continue;
       }
       if (
@@ -685,6 +850,10 @@ export class TaskStore {
   }): Promise<boolean> {
     let mutated = false;
     const now = new Date().toISOString();
+    const targetIds = new Set<string>((params.review.dependsOn ?? []).filter(Boolean));
+    if (params.review.peerReview?.targetTaskId) {
+      targetIds.add(params.review.peerReview.targetTaskId);
+    }
     const resetTask = async (taskId: string): Promise<void> => {
       const updated = await this.withTaskPayload(
         params.worktreePath,
@@ -713,7 +882,7 @@ export class TaskStore {
       }
     };
 
-    for (const dependencyId of params.review.dependsOn ?? []) {
+    for (const dependencyId of targetIds) {
       await resetTask(dependencyId);
     }
 
@@ -765,6 +934,13 @@ export class TaskStore {
       created_at: now,
       updated_at: now
     } as Record<string, unknown>;
+    if (params.payload.peer_review) {
+      filePayload.peer_review = {
+        target_task_id: params.payload.peer_review.targetTaskId,
+        target_role: params.payload.peer_review.targetRole,
+        reviewer_role: params.payload.peer_review.reviewerRole
+      };
+    }
     await this.writeTaskFile(filePath, filePayload);
     const record = this.toTaskRecord(filePayload, {
       worktreePath: params.worktreePath,
@@ -1013,6 +1189,7 @@ export class TaskStore {
     const approvals = readStringArray(payload, 'approvals');
     const dependsOn = readStringArray(payload, 'depends_on');
     const artifacts = readStringArray(payload, 'artifacts');
+    const peerReview = readPeerReviewMetadata(payload);
     const prompt = readString(payload, 'prompt') ?? '';
     const description = readString(payload, 'title') ?? `Task ${id}`;
     const assignee = readString(payload, 'assignee') ?? undefined;
@@ -1037,6 +1214,7 @@ export class TaskStore {
       approvals,
       artifacts,
       conversationPath: conversationRelative,
+      peerReview,
       summary,
       workerOutcome,
       assignee,
@@ -1271,4 +1449,22 @@ export class TaskStore {
     instructions.push('', 'Prepare markdown with clear headings and numbered acceptance criteria inside the `details` field of the final JSON report.');
     return `${instructions.join('\n')}${this.buildStructuredOutcomeInstructions()}`;
   }
+
+  private buildAnalysisReviewPrompt(params: {
+    runId: string;
+    reviewer: TaskRecord;
+    target: TaskRecord;
+    description?: string;
+    guidance?: string;
+  }): string {
+    const reviewerLabel = params.reviewer.role === 'analyst_a' ? 'Analyst A' : 'Analyst B';
+    const targetLabel = params.target.role === 'analyst_a' ? 'Analyst A' : 'Analyst B';
+    const intro = [`You are ${reviewerLabel} completing a peer review of ${targetLabel}'s requirements draft (task ${params.target.id}).`, 'Read the target analysis artifact(s) and identify any gaps, contradictions, or missing acceptance criteria.', 'Decide whether the draft is acceptable as-is. If not, clearly describe the required changes so the owning analyst can revise their work.'];
+    const contextSuffix = this.buildRunContextSuffix(params.description, params.guidance);
+    const instructions = intro.concat(contextSuffix ? [contextSuffix.trim()] : []);
+    const body = instructions.join('\n');
+    return `${body}${this.buildStructuredOutcomeInstructions()}`;
+  }
+
+
 }

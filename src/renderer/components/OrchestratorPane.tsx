@@ -255,6 +255,18 @@ export const OrchestratorPane: React.FC<OrchestratorPaneProps> = ({
     }
     return map;
   }, [tasks]);
+  const analystTasks = useMemo(
+    () =>
+      tasks.filter((task) => task.kind === 'analysis' && (task.role === 'analyst_a' || task.role === 'analyst_b')),
+    [tasks]
+  );
+  const peerReviewPending = useMemo(
+    () =>
+      tasks.some(
+        (task) => task.kind === 'analysis_review' && task.status !== 'done' && task.status !== 'approved'
+      ),
+    [tasks]
+  );
   const [description, setDescription] = useState('');
   const [autoStartWorkers, setAutoStartWorkers] = useState(true);
   const [followUpMessage, setFollowUpMessage] = useState('');
@@ -456,25 +468,34 @@ export const OrchestratorPane: React.FC<OrchestratorPaneProps> = ({
   }, [visible, run?.runId]);
 
   useEffect(() => {
-    const needingInfo = tasks
-      .filter((task) =>
-        (task.role === 'analyst_a' || task.role === 'analyst_b') && task.workerOutcome?.status === 'changes_requested'
-      )
-      .slice()
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-    const activeIds = new Set(needingInfo.map((task) => task.id));
-    for (const key of Array.from(analystDismissedReasonsRef.current.keys())) {
-      if (!activeIds.has(key)) {
-        analystDismissedReasonsRef.current.delete(key);
-      }
-    }
-    if (needingInfo.length === 0) {
+    if (peerReviewPending || analystTasks.length === 0) {
       if (analystRebriefOpen) {
         setAnalystRebriefOpen(false);
       }
       setAnalystRebriefTask(null);
       return;
     }
+
+    const needingInfo = analystTasks
+      .filter((task) => task.workerOutcome?.status === 'changes_requested')
+      .slice()
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    const consensusReached = needingInfo.length > 0 && needingInfo.length === analystTasks.length;
+    if (!consensusReached) {
+      if (analystRebriefOpen) {
+        setAnalystRebriefOpen(false);
+      }
+      setAnalystRebriefTask(null);
+      return;
+    }
+
+    const activeIds = new Set(needingInfo.map((task) => task.id));
+    for (const key of Array.from(analystDismissedReasonsRef.current.keys())) {
+      if (!activeIds.has(key)) {
+        analystDismissedReasonsRef.current.delete(key);
+      }
+    }
+
     const candidate = needingInfo[0];
     const reasonKey = `${candidate.workerOutcome?.status ?? ''}|${candidate.workerOutcome?.summary ?? ''}|${candidate.workerOutcome?.details ?? ''}`;
     const dismissedKey = analystDismissedReasonsRef.current.get(candidate.id);
@@ -489,6 +510,7 @@ export const OrchestratorPane: React.FC<OrchestratorPaneProps> = ({
     ) {
       return;
     }
+
     setAnalystRebriefTask(candidate);
     setAnalystRebriefPrompt(candidate.prompt ?? '');
     setAnalystRebriefSummary(candidate.workerOutcome?.summary);
@@ -496,7 +518,7 @@ export const OrchestratorPane: React.FC<OrchestratorPaneProps> = ({
     setAnalystRebriefError(null);
     setAnalystRebriefPending(false);
     setAnalystRebriefOpen(true);
-  }, [tasks, analystRebriefOpen, analystRebriefTask]);
+  }, [analystTasks, analystRebriefOpen, analystRebriefTask, peerReviewPending]);
 
   const analystRebriefPromptDirty = analystRebriefTask ? analystRebriefPrompt !== analystRebriefTask.prompt : false;
   const analystRebriefSaveDisabled =
@@ -863,6 +885,7 @@ const buildConfigPayload = useCallback((): WorkerSpawnConfig[] => {
               }
               return dependency.status !== 'done' && dependency.status !== 'approved';
             });
+            const reviewTarget = task.peerReview ? taskMap.get(task.peerReview.targetTaskId) : undefined;
             const artifactPaths = (task.artifacts ?? []).filter((artifact) => Boolean(artifact));
             const quickOpenTargets: Array<{ key: string; label: string; path: string }> = [];
             for (const artifact of artifactPaths) {
@@ -887,6 +910,11 @@ const buildConfigPayload = useCallback((): WorkerSpawnConfig[] => {
                     <strong>{task.title}</strong>
                     <span className="orchestrator-pane__meta">[{task.role}]</span>
                   </div>
+                  {task.peerReview ? (
+                    <div className="orchestrator-pane__meta orchestrator-pane__meta--muted">
+                      Reviewing {reviewTarget ? reviewTarget.title : task.peerReview.targetTaskId}
+                    </div>
+                  ) : null}
                   <div className="orchestrator-pane__meta orchestrator-pane__meta--muted">
                     {task.prompt ? task.prompt.slice(0, 160) : 'No prompt available'}
                   </div>

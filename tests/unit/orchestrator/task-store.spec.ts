@@ -12,7 +12,8 @@ const readJson = async (filePath: string): Promise<Record<string, unknown>> => {
 };
 
 const writeJson = async (filePath: string, payload: Record<string, unknown>): Promise<void> => {
-  await writeFile(filePath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+  await writeFile(filePath, `${JSON.stringify(payload, null, 2)}
+`, 'utf8');
 };
 
 describe('TaskStore workflow expansion', () => {
@@ -40,12 +41,17 @@ describe('TaskStore workflow expansion', () => {
     await rm(tempDir, { recursive: true, force: true });
   });
 
-  const setStatus = async (id: string, status: string): Promise<void> => {
-    const entries = await store.readTaskEntries({
+  const reloadEntries = async () =>
+    await store.readTaskEntries({
       worktreePath: tempDir,
       tasksRoot,
       conversationRoot
     });
+
+  const reloadRecords = async () => (await reloadEntries()).map((entry) => entry.record);
+
+  const setStatus = async (id: string, status: string): Promise<void> => {
+    const entries = await reloadEntries();
     const entry = entries.find((item) => item.record.id === id);
     if (!entry) {
       throw new Error(`Task ${id} not found`);
@@ -56,95 +62,85 @@ describe('TaskStore workflow expansion', () => {
     await writeJson(entry.filePath, payload);
   };
 
-  it('creates consensus after analysts finish', async () => {
-    const analysisTasks = await store.readTaskEntries({
-      worktreePath: tempDir,
-      tasksRoot,
-      conversationRoot
-    });
-    for (const task of analysisTasks) {
-      await setStatus(task.record.id, 'done');
-    }
-
-    const tasks = (await store.readTaskEntries({
-      worktreePath: tempDir,
-      tasksRoot,
-      conversationRoot
-    })).map((entry) => entry.record);
+  const runExpansion = async () =>
     await store.ensureWorkflowExpansion({
       worktreePath: tempDir,
       tasksRoot,
       conversationRoot,
       runId: RUN_ID,
-      tasks,
+      tasks: await reloadRecords(),
       mode: 'implement_feature',
       description: 'Initial feasibility analysis'
     });
-    const consensusEntries = await store.readTaskEntries({
-      worktreePath: tempDir,
-      tasksRoot,
-      conversationRoot
-    });
-    expect(consensusEntries.some((entry) => entry.record.kind === 'consensus')).toBe(true);
+
+  const completeReviewTasks = async (): Promise<void> => {
+    const reviewEntries = (await reloadEntries()).filter((entry) => entry.record.kind === 'analysis_review');
+    for (const entry of reviewEntries) {
+      await setStatus(entry.record.id, 'done');
+    }
+  };
+
+  it('creates peer reviews even when analysts request changes', async () => {
+    const entries = await reloadEntries();
+    const analysts = entries.filter((entry) => entry.record.kind === 'analysis');
+    for (const entry of analysts) {
+      await setStatus(entry.record.id, 'changes_requested');
+    }
+
+    await runExpansion();
+    const after = await reloadEntries();
+    const reviewTasks = after.filter((entry) => entry.record.kind === 'analysis_review');
+    expect(reviewTasks.length).toBeGreaterThan(0);
+    for (const review of reviewTasks) {
+      expect(review.record.status).toBe('ready');
+    }
+  });
+
+  it('creates consensus after peer reviews approve', async () => {
+    const analysisEntries = (await reloadEntries()).filter((entry) => entry.record.kind === 'analysis');
+    for (const entry of analysisEntries) {
+      await setStatus(entry.record.id, 'done');
+    }
+
+    await runExpansion();
+    const afterReviews = await reloadEntries();
+    const reviewTasks = afterReviews.filter((entry) => entry.record.kind === 'analysis_review');
+    expect(reviewTasks.length).toBeGreaterThan(0);
+    expect(afterReviews.some((entry) => entry.record.kind === 'consensus')).toBe(false);
+
+    await completeReviewTasks();
+    await runExpansion();
+
+    const entriesWithConsensus = await reloadEntries();
+    expect(entriesWithConsensus.some((entry) => entry.record.kind === 'consensus')).toBe(true);
   });
 
   it('creates splitter after consensus completion', async () => {
-    const initialEntries = await store.readTaskEntries({
-      worktreePath: tempDir,
-      tasksRoot,
-      conversationRoot
-    });
-    const analystA = initialEntries[0];
-    const analystB = initialEntries[1];
-    await setStatus(analystA.record.id, 'done');
-    await setStatus(analystB.record.id, 'done');
-    const afterDone = await store.readTaskEntries({
-      worktreePath: tempDir,
-      tasksRoot,
-      conversationRoot
-    });
-    await store.ensureWorkflowExpansion({
-      worktreePath: tempDir,
-      tasksRoot,
-      conversationRoot,
-      runId: RUN_ID,
-      tasks: afterDone.map((entry) => entry.record),
-      mode: 'implement_feature',
-      description: 'Initial feasibility analysis'
-    });
+    const analysts = (await reloadEntries()).filter((entry) => entry.record.kind === 'analysis');
+    for (const analyst of analysts) {
+      await setStatus(analyst.record.id, 'done');
+    }
 
-    const consensusEntry = (await store.readTaskEntries({
-      worktreePath: tempDir,
-      tasksRoot,
-      conversationRoot
-    })).find((entry) => entry.record.kind === 'consensus');
-    expect(consensusEntry).toBeDefined();
-    if (!consensusEntry) return;
+    await runExpansion();
+    await completeReviewTasks();
+    await runExpansion();
 
-    await setStatus(consensusEntry.record.id, 'done');
-    await store.ensureWorkflowExpansion({
-      worktreePath: tempDir,
-      tasksRoot,
-      conversationRoot,
-      runId: RUN_ID,
-      tasks: [analystA.record, analystB.record, { ...consensusEntry.record, status: 'done' }],
-      mode: 'implement_feature',
-      description: 'Initial feasibility analysis'
-    });
-    const entries = await store.readTaskEntries({
-      worktreePath: tempDir,
-      tasksRoot,
-      conversationRoot
-    });
-    expect(entries.some((entry) => entry.record.role === 'splitter')).toBe(true);
+    const entries = await reloadEntries();
+    const consensus = entries.find((entry) => entry.record.kind === 'consensus');
+    expect(consensus).toBeDefined();
+    if (!consensus) {
+      return;
+    }
+
+    await setStatus(consensus.record.id, 'done');
+    await runExpansion();
+
+    const withSplitter = await reloadEntries();
+    expect(withSplitter.some((entry) => entry.record.role === 'splitter')).toBe(true);
   });
 
   it('updates task prompt', async () => {
-    const entries = await store.readTaskEntries({
-      worktreePath: tempDir,
-      tasksRoot,
-      conversationRoot
-    });
+    const entries = await reloadEntries();
     const target = entries[0];
     const updated = await store.updateTask({
       worktreePath: tempDir,
@@ -161,83 +157,32 @@ describe('TaskStore workflow expansion', () => {
   });
 
   it('creates implementer tester reviewer after splitter completion', async () => {
-    const entries = await store.readTaskEntries({
-      worktreePath: tempDir,
-      tasksRoot,
-      conversationRoot
-    });
-    for (const entry of entries) {
-      if (entry.record.kind === 'analysis') {
-        await setStatus(entry.record.id, 'done');
-      }
+    const analyses = (await reloadEntries()).filter((entry) => entry.record.kind === 'analysis');
+    for (const entry of analyses) {
+      await setStatus(entry.record.id, 'done');
     }
-    const afterAnalystsEntries = await store.readTaskEntries({
-      worktreePath: tempDir,
-      tasksRoot,
-      conversationRoot
-    });
-    const afterAnalysts = afterAnalystsEntries.map((entry) => entry.record);
-    await store.ensureWorkflowExpansion({
-      worktreePath: tempDir,
-      tasksRoot,
-      conversationRoot,
-      runId: RUN_ID,
-      tasks: afterAnalysts,
-      mode: 'implement_feature',
-      description: 'Initial feasibility analysis'
-    });
 
-    const afterConsensus = await store.readTaskEntries({
-      worktreePath: tempDir,
-      tasksRoot,
-      conversationRoot
-    });
-    const consensus = afterConsensus.find((entry) => entry.record.kind === 'consensus');
+    await runExpansion();
+    await completeReviewTasks();
+    await runExpansion();
+
+    const withConsensus = await reloadEntries();
+    const consensus = withConsensus.find((entry) => entry.record.kind === 'consensus');
     expect(consensus).toBeDefined();
     if (!consensus) return;
-    await setStatus(consensus.record.id, 'done');
-    await store.ensureWorkflowExpansion({
-      worktreePath: tempDir,
-      tasksRoot,
-      conversationRoot,
-      runId: RUN_ID,
-      tasks: (await store.readTaskEntries({
-        worktreePath: tempDir,
-        tasksRoot,
-        conversationRoot
-      })).map((entry) => entry.record),
-      mode: 'implement_feature',
-      description: 'Initial feasibility analysis'
-    });
 
-    const withSplitter = await store.readTaskEntries({
-      worktreePath: tempDir,
-      tasksRoot,
-      conversationRoot
-    });
+    await setStatus(consensus.record.id, 'done');
+    await runExpansion();
+
+    const withSplitter = await reloadEntries();
     const splitter = withSplitter.find((entry) => entry.record.role === 'splitter');
     expect(splitter).toBeDefined();
     if (!splitter) return;
-    await setStatus(splitter.record.id, 'done');
 
-    await store.ensureWorkflowExpansion({
-      worktreePath: tempDir,
-      tasksRoot,
-      conversationRoot,
-      runId: RUN_ID,
-      tasks: (await store.readTaskEntries({
-        worktreePath: tempDir,
-        tasksRoot,
-        conversationRoot
-      })).map((entry) => entry.record),
-      mode: 'implement_feature',
-      description: 'Initial feasibility analysis'
-    });
-    const finalEntries = await store.readTaskEntries({
-      worktreePath: tempDir,
-      tasksRoot,
-      conversationRoot
-    });
+    await setStatus(splitter.record.id, 'done');
+    await runExpansion();
+
+    const finalEntries = await reloadEntries();
     const roles = finalEntries.map((entry) => entry.record.role);
     expect(roles).toContain('implementer');
     expect(roles).toContain('tester');

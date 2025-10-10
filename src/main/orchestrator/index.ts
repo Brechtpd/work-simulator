@@ -167,7 +167,11 @@ export class OrchestratorCoordinator {
             description: run.description,
             guidance: run.guidance,
             epicId: run.epicId,
-            analysisCount: Math.max(1, initialAnalystCount || DEFAULT_ANALYST_COUNT)
+            analysisCount: Math.max(1, initialAnalystCount || DEFAULT_ANALYST_COUNT),
+            analystRoleCounts: {
+              analyst_a: state.desiredCounts.analyst_a,
+              analyst_b: state.desiredCounts.analyst_b
+            }
           });
     state.tasks = seeded;
     this.scheduler.notifyTasksUpdated(worktreeId, state.tasks);
