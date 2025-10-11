@@ -71,6 +71,14 @@ export interface RendererApi {
   onTerminalOutput(callback: (payload: TerminalOutputPayload) => void): () => void;
   onTerminalExit(callback: (payload: TerminalExitPayload) => void): () => void;
   setThemePreference(theme: ThemePreference): Promise<AppState>;
+  setBugHunterPreferences(prefs: Partial<{
+    bugHunterPlannerModel: string;
+    bugHunterPlannerEffort: 'low'|'medium'|'high';
+    bugHunterReviewModel: string;
+    bugHunterReviewEffort: 'low'|'medium'|'high';
+    bugHunterTriageModel: string;
+    bugHunterTriageEffort: 'low'|'medium'|'high';
+  }>): Promise<AppState>;
   getOrchestratorSnapshot(worktreeId: string): Promise<OrchestratorSnapshot | null>;
   startOrchestratorRun(worktreeId: string, input: OrchestratorBriefingInput): Promise<OrchestratorRunSummary>;
   submitOrchestratorFollowUp(worktreeId: string, input: OrchestratorFollowUpInput): Promise<OrchestratorRunSummary>;
@@ -94,7 +102,19 @@ export interface RendererApi {
     input: CollaborationAcknowledgementInput
   ): Promise<CollaborationAcknowledgements>;
   // Bug Hunter
-  startBugHunter(worktreeId: string, instruction: string, options?: { maxAgents?: number }): Promise<{ runId: string }>;
+  startBugHunter(
+    worktreeId: string,
+    instruction: string,
+    options?: {
+      maxAgents?: number;
+      plannerModel?: string | null;
+      plannerEffort?: 'low'|'medium'|'high'|'minimal' | null;
+      reviewModel?: string | null;
+      reviewEffort?: 'low'|'medium'|'high'|'minimal' | null;
+      triageModel?: string | null;
+      triageEffort?: 'low'|'medium'|'high'|'minimal' | null;
+    }
+  ): Promise<{ runId: string }>;
   stopBugHunter(runId: string): Promise<void>;
   getBugHunterStatus(runId: string): Promise<{ run: { id: string; tasks: any[] } | null }>;
   onBugHunterEvent(callback: (event: any) => void): () => void;

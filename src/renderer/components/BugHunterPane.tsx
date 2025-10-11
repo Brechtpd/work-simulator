@@ -58,6 +58,7 @@ export const BugHunterPane: React.FC<BugHunterPaneProps> = ({ api, worktree, act
     createdAt: number;
     status?: string;
     triage?: { confirmed?: boolean; confidence?: number; rationale?: string; severity?: string };
+    latestNote?: string;
   }>>([]);
   const [severityFilter, setSeverityFilter] = useState<'all' | 'low' | 'medium' | 'high' | 'critical'>('all');
   const [query, setQuery] = useState<string>('');
@@ -80,8 +81,32 @@ export const BugHunterPane: React.FC<BugHunterPaneProps> = ({ api, worktree, act
   const [showPlanner, setShowPlanner] = useState<boolean>(false);
   const [findingExpanded, setFindingExpanded] = useState<Record<string, boolean>>({});
   const [findingArtifacts, setFindingArtifacts] = useState<Record<string, { transcript?: string; result?: any }>>({});
+  const [findingNotes, setFindingNotes] = useState<Record<string, string[]>>({});
   const [issueExpanded, setIssueExpanded] = useState<Record<string, boolean>>({});
   const unsubRef = useRef<() => void>();
+  // Model/effort selections
+  const [plannerModel, setPlannerModel] = useState<string>('gpt-5');
+  const [plannerEffort, setPlannerEffort] = useState<'low'|'medium'|'high'>('medium');
+  const [reviewModel, setReviewModel] = useState<string>('gpt-5-codex');
+  const [reviewEffort, setReviewEffort] = useState<'low'|'medium'|'high'>('medium');
+  const [triageModel, setTriageModel] = useState<string>('gpt-5-codex');
+  const [triageEffort, setTriageEffort] = useState<'low'|'medium'|'high'>('medium');
+
+  // Load persisted preferences
+  useEffect(() => {
+    let mounted = true;
+    void api.getState().then((state) => {
+      if (!mounted) return;
+      const p = state.preferences as any;
+      setPlannerModel(p.bugHunterPlannerModel || 'gpt-5');
+      setPlannerEffort((p.bugHunterPlannerEffort as any) || 'medium');
+      setReviewModel(p.bugHunterReviewModel || 'gpt-5-codex');
+      setReviewEffort((p.bugHunterReviewEffort as any) || 'medium');
+      setTriageModel(p.bugHunterTriageModel || 'gpt-5-codex');
+      setTriageEffort((p.bugHunterTriageEffort as any) || 'medium');
+    });
+    return () => { mounted = false; };
+  }, [api]);
 
   const sortedTasks = useMemo(() => {
     const list = Object.values(tasks);
@@ -125,7 +150,15 @@ export const BugHunterPane: React.FC<BugHunterPaneProps> = ({ api, worktree, act
     setLastPlannerActivity(null);
     setActivity((prev) => [`[${new Date().toLocaleTimeString()}] Run: starting`, ...prev].slice(0, 10));
     try {
-      const { runId } = await api.startBugHunter(worktree.id, instruction, { maxAgents: maxParallel });
+      const { runId } = await api.startBugHunter(worktree.id, instruction, {
+        maxAgents: maxParallel,
+        plannerModel,
+        plannerEffort,
+        reviewModel,
+        reviewEffort,
+        triageModel,
+        triageEffort
+      });
       setRunId(runId);
       setStatusLine('Planning tasks with Codex…');
       setPlannerStatus('Planning tasks with Codex…');
@@ -137,7 +170,7 @@ export const BugHunterPane: React.FC<BugHunterPaneProps> = ({ api, worktree, act
       setPlannerStatus(null);
       setActivity((prev) => [`[${new Date().toLocaleTimeString()}] Error: ${(error as Error).message}`, ...prev].slice(0, 10));
     }
-  }, [api, instruction, running, worktree.id, maxParallel]);
+  }, [api, instruction, running, worktree.id, maxParallel, plannerModel, plannerEffort, reviewModel, reviewEffort, triageModel, triageEffort]);
 
   const handleStop = useCallback(async () => {
     if (!runId) return;
@@ -312,9 +345,28 @@ export const BugHunterPane: React.FC<BugHunterPaneProps> = ({ api, worktree, act
           setActivity((prev) => [`[${new Date().toLocaleTimeString()}] Artifact ${event.taskId}: ${event.artifact?.kind}`, ...prev].slice(0, 10));
           break;
         case 'finding-updated': {
-          const update = event.update as { id?: string; status?: string; triage?: any };
+          const update = event.update as { id?: string; status?: string; triage?: any; note?: string };
           if (update?.id) {
-            setFindings((prev) => prev.map((f) => (f.id === update.id ? { ...f, status: update.status ?? f.status, triage: update.triage ?? f.triage } : f)));
+            setFindings((prev) => prev.map((f) => {
+              if (f.id !== update.id) return f;
+              const nextStatus = update.status ?? f.status;
+              // Hide latest status once triage is finished (confirmed/rejected/failed/suppressed)
+              const terminal = nextStatus === 'confirmed' || nextStatus === 'rejected' || nextStatus === 'failed' || nextStatus === 'suppressed';
+              return {
+                ...f,
+                status: nextStatus,
+                triage: update.triage ?? f.triage,
+                latestNote: terminal ? undefined : (update.note ?? f.latestNote)
+              };
+            }));
+            // Accumulate note history for issues panel context
+            if (typeof update.note === 'string' && update.note.trim()) {
+              setFindingNotes((prev) => {
+                const arr = prev[update.id!] ?? [];
+                const next = [...arr, update.note!].slice(-50);
+                return { ...prev, [update.id!]: next };
+              });
+            }
           }
           break;
         }
@@ -326,7 +378,8 @@ export const BugHunterPane: React.FC<BugHunterPaneProps> = ({ api, worktree, act
           setTasks((prev) => {
             const existing = prev[event.taskId];
             if (!existing) return prev;
-            return { ...prev, [event.taskId]: { ...existing, status: event.status } };
+            const terminal = event.status === 'completed' || event.status === 'failed' || event.status === 'canceled';
+            return { ...prev, [event.taskId]: { ...existing, status: event.status, latestNote: terminal ? undefined : existing.latestNote } };
           });
           setActivity((prev) => [`[${new Date().toLocaleTimeString()}] Task ${event.taskId} → ${event.status}`, ...prev].slice(0, 10));
           break;
@@ -460,11 +513,9 @@ export const BugHunterPane: React.FC<BugHunterPaneProps> = ({ api, worktree, act
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <div style={{ fontSize: '0.9em', opacity: 0.8 }}>
-            {ready && capabilities ? (
+            {ready ? (
               <span>
-                Agents: {capabilities.maxConcurrent} · Mode: {capabilities.mode}
-                {' '}· Running: {Object.values(tasks).filter((t) => t.status === 'running').length}
-                {' '}of {maxParallel}
+                Agents: {maxParallel} · Mode: {capabilities?.mode ?? 'unknown'} · Running: {Object.values(tasks).filter((t) => t.status === 'running').length} of {maxParallel}
               </span>
             ) : (
               <span>Preparing agents…</span>
@@ -483,6 +534,90 @@ export const BugHunterPane: React.FC<BugHunterPaneProps> = ({ api, worktree, act
           style={{ width: '100%', resize: 'vertical', padding: 8 }}
           disabled={stopping}
         />
+        {/* Model/Effort selectors */}
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8 }}>
+          <div>
+            <div style={{ fontSize: 12, opacity: 0.8, marginBottom: 4 }}>Planner</div>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <select
+                value={plannerModel}
+                onChange={(e) => {
+                  setPlannerModel(e.target.value);
+                  void api.setBugHunterPreferences({ bugHunterPlannerModel: e.target.value });
+                }}
+              >
+                <option value="gpt-5">gpt-5</option>
+                <option value="gpt-5-codex">gpt-5-codex</option>
+              </select>
+              <select
+                value={plannerEffort}
+                onChange={(e) => {
+                  const v = e.target.value as 'low'|'medium'|'high';
+                  setPlannerEffort(v);
+                  void api.setBugHunterPreferences({ bugHunterPlannerEffort: v });
+                }}
+              >
+                <option value="low">low</option>
+                <option value="medium">medium</option>
+                <option value="high">high</option>
+              </select>
+            </div>
+          </div>
+          <div>
+            <div style={{ fontSize: 12, opacity: 0.8, marginBottom: 4 }}>Bug Hunter</div>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <select
+                value={reviewModel}
+                onChange={(e) => {
+                  setReviewModel(e.target.value);
+                  void api.setBugHunterPreferences({ bugHunterReviewModel: e.target.value });
+                }}
+              >
+                <option value="gpt-5">gpt-5</option>
+                <option value="gpt-5-codex">gpt-5-codex</option>
+              </select>
+              <select
+                value={reviewEffort}
+                onChange={(e) => {
+                  const v = e.target.value as 'low'|'medium'|'high';
+                  setReviewEffort(v);
+                  void api.setBugHunterPreferences({ bugHunterReviewEffort: v });
+                }}
+              >
+                <option value="low">low</option>
+                <option value="medium">medium</option>
+                <option value="high">high</option>
+              </select>
+            </div>
+          </div>
+          <div>
+            <div style={{ fontSize: 12, opacity: 0.8, marginBottom: 4 }}>Triage</div>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <select
+                value={triageModel}
+                onChange={(e) => {
+                  setTriageModel(e.target.value);
+                  void api.setBugHunterPreferences({ bugHunterTriageModel: e.target.value });
+                }}
+              >
+                <option value="gpt-5">gpt-5</option>
+                <option value="gpt-5-codex">gpt-5-codex</option>
+              </select>
+              <select
+                value={triageEffort}
+                onChange={(e) => {
+                  const v = e.target.value as 'low'|'medium'|'high';
+                  setTriageEffort(v);
+                  void api.setBugHunterPreferences({ bugHunterTriageEffort: v });
+                }}
+              >
+                <option value="low">low</option>
+                <option value="medium">medium</option>
+                <option value="high">high</option>
+              </select>
+            </div>
+          </div>
+        </div>
         <div style={{ display: 'flex', gap: 8 }}>
           <button type="button" onClick={() => void handleStart()} disabled={!ready || running || stopping}>
             Run
@@ -575,7 +710,13 @@ export const BugHunterPane: React.FC<BugHunterPaneProps> = ({ api, worktree, act
                   };
                   const v = map[t.status] || map.queued;
                   return (
-                    <span title={v.label} style={{ color: v.color, fontWeight: 700, marginRight: 6 }}>{v.icon}</span>
+                    <span
+                      title={v.label}
+                      className={`status-icon status-icon--${t.status}`}
+                      style={{ color: v.color, fontWeight: 700, marginRight: 6 }}
+                    >
+                      {v.icon}
+                    </span>
                   );
                 })();
                 const priorityChip = t.priority ? (
@@ -596,7 +737,7 @@ export const BugHunterPane: React.FC<BugHunterPaneProps> = ({ api, worktree, act
                 ];
                 const hasPrimary = Boolean(primaryPath);
                 return (
-                  <li key={t.id} className="task-card">
+                  <li key={t.id} className="task-card" data-status={t.status}>
                     <div className="task-card__header">
                       <div style={{ display: 'flex', gap: 8, alignItems: 'baseline', flexWrap: 'wrap' }}>
                         {statusChip}
@@ -630,7 +771,7 @@ export const BugHunterPane: React.FC<BugHunterPaneProps> = ({ api, worktree, act
                       ) : <span>No explicit targets</span>}
                     </div>
                     {t.reason ? <div className="task-card__body">{t.reason}</div> : null}
-                    {t.latestNote ? (
+                    {t.latestNote && t.status === 'running' ? (
                       <div className="task-latest" style={{ marginTop: 6 }}>
                         <span className="activity-pip" aria-hidden="true" />
                         <span className="activity-wave activity-wave--soft">{t.latestNote}</span>
@@ -697,7 +838,7 @@ export const BugHunterPane: React.FC<BugHunterPaneProps> = ({ api, worktree, act
                 const owningTask = tasks[f.taskId];
                 const openFile = () => void api.openOrchestratorPath(worktree.id, f.file);
                 return (
-                  <li key={f.id} className="finding-card">
+                  <li key={f.id} className="finding-card" data-status={(f.status || 'pending') as any}>
                     <div className="finding-card__header">
                       <div style={{ display: 'flex', gap: 8, alignItems: 'baseline', flexWrap: 'wrap' }}>
                         <span className={`badge badge--${f.severityHint}`}>{f.severityHint}</span>
@@ -723,6 +864,12 @@ export const BugHunterPane: React.FC<BugHunterPaneProps> = ({ api, worktree, act
                         <div style={{ fontSize: '0.9em', opacity: 0.85, fontStyle: 'italic', marginTop: 2 }}>{f.why}</div>
                       ) : null}
                       {f.triage?.rationale ? <div style={{ marginTop: 4, opacity: 0.9 }}>{f.triage.rationale}</div> : null}
+                      {f.latestNote && (f.status === 'pending' || f.status === 'pending-semantic' || f.status === 'triaging') ? (
+                        <div className="task-latest" style={{ marginTop: 6 }}>
+                          <span className="activity-pip" aria-hidden="true" />
+                          <span className="activity-wave activity-wave--soft">{f.latestNote}</span>
+                        </div>
+                      ) : null}
                     </div>
                     {findingExpanded[f.id] ? (
                       <div style={{ marginTop: 6, border: '1px solid #ddd', borderRadius: 4 }}>
@@ -749,8 +896,12 @@ export const BugHunterPane: React.FC<BugHunterPaneProps> = ({ api, worktree, act
                 const ownerTitle = owning?.title ? owning.title : undefined;
                 const loc = `${i.file}:${i.lineStart}${i.lineEnd && i.lineEnd !== i.lineStart ? `–${i.lineEnd}` : ''}`;
                 const expanded = Boolean(issueExpanded[i.id]);
+                // Link back to originating finding by task and location
+                const owningFinding = findings.find((f) => f.taskId === i.taskId && f.file === i.file && f.lineStart === i.lineStart && (f.lineEnd ?? f.lineStart) === (i.lineEnd ?? i.lineStart));
+                const notes = owningFinding ? (findingNotes[owningFinding.id] ?? []) : [];
+                const art = owningFinding ? findingArtifacts[owningFinding.id] : undefined;
                 return (
-                  <li key={i.id} className="issue-card">
+                  <li key={i.id} className="issue-card" data-severity={i.severity}>
                     <div className="issue-card__header">
                       <div style={{ display: 'flex', gap: 8, alignItems: 'baseline', flexWrap: 'wrap' }}>
                         <span className={`badge badge--${i.severity}`}>{i.severity}</span>
@@ -772,6 +923,27 @@ export const BugHunterPane: React.FC<BugHunterPaneProps> = ({ api, worktree, act
                     {expanded ? (
                       <div className="issue-card__body">
                         <div style={{ whiteSpace: 'pre-wrap' }}>{i.detail || 'No additional detail provided.'}</div>
+                        {owningFinding && notes.length > 0 ? (
+                          <div style={{ marginTop: 8 }}>
+                            <div style={{ fontWeight: 600, marginBottom: 4 }}>Triage Notes</div>
+                            <div className="task-latest">
+                              <span className="activity-pip" aria-hidden="true" />
+                              <span className="activity-wave activity-wave--soft">{notes[notes.length - 1]}</span>
+                            </div>
+                          </div>
+                        ) : null}
+                        {owningFinding ? (
+                          <div style={{ marginTop: 10, border: '1px solid #eee', borderRadius: 4 }}>
+                            <div style={{ padding: 8, borderBottom: '1px solid #eee', fontWeight: 600 }}>Triage Result</div>
+                            <pre className="terminal" style={{ maxHeight: 140, overflow: 'auto', whiteSpace: 'pre-wrap', wordBreak: 'break-word', margin: 0, padding: 8 }}>
+                              {art?.result ? JSON.stringify(art.result, null, 2) : 'No triage result captured'}
+                            </pre>
+                            <div style={{ padding: 8, borderBottom: '1px solid #eee', fontWeight: 600 }}>Triage Transcript</div>
+                            <pre className="terminal" style={{ maxHeight: 140, overflow: 'auto', whiteSpace: 'pre-wrap', wordBreak: 'break-word', margin: 0, padding: 8 }}>
+                              {art?.transcript || 'No transcript available'}
+                            </pre>
+                          </div>
+                        ) : null}
                       </div>
                     ) : null}
                   </li>

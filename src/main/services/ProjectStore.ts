@@ -11,7 +11,13 @@ import {
 } from '../../shared/ipc';
 
 const DEFAULT_PREFERENCES: AppPreferences = {
-  theme: 'light'
+  theme: 'light',
+  bugHunterPlannerModel: 'gpt-5',
+  bugHunterPlannerEffort: 'medium',
+  bugHunterReviewModel: 'gpt-5-codex',
+  bugHunterReviewEffort: 'medium',
+  bugHunterTriageModel: 'gpt-5-codex',
+  bugHunterTriageEffort: 'medium'
 };
 
 const DEFAULT_STATE: AppState = {
@@ -105,6 +111,14 @@ export class ProjectStore {
 
   async setThemePreference(theme: ThemePreference): Promise<void> {
     this.state.preferences = { ...this.state.preferences, theme };
+    await this.save();
+  }
+
+  async setBugHunterPreferences(prefs: Partial<Pick<AppPreferences,
+    'bugHunterPlannerModel' | 'bugHunterPlannerEffort' |
+    'bugHunterReviewModel' | 'bugHunterReviewEffort' |
+    'bugHunterTriageModel' | 'bugHunterTriageEffort'>>): Promise<void> {
+    this.state.preferences = { ...this.state.preferences, ...prefs } as AppPreferences;
     await this.save();
   }
 
@@ -206,5 +220,25 @@ const hashFromPath = (input: string): string => {
 
 const normalizePreferences = (input: Partial<AppPreferences> | null | undefined): AppPreferences => {
   const theme = input?.theme === 'dark' ? 'dark' : 'light';
-  return { theme };
+  const bugHunterPlannerModel = input?.bugHunterPlannerModel || DEFAULT_PREFERENCES.bugHunterPlannerModel;
+  const bugHunterPlannerEffort = (['low','medium','high'] as const).includes((input?.bugHunterPlannerEffort as any))
+    ? (input!.bugHunterPlannerEffort as any)
+    : DEFAULT_PREFERENCES.bugHunterPlannerEffort;
+  const bugHunterReviewModel = input?.bugHunterReviewModel || DEFAULT_PREFERENCES.bugHunterReviewModel;
+  const bugHunterReviewEffort = (['low','medium','high'] as const).includes((input?.bugHunterReviewEffort as any))
+    ? (input!.bugHunterReviewEffort as any)
+    : DEFAULT_PREFERENCES.bugHunterReviewEffort;
+  const bugHunterTriageModel = input?.bugHunterTriageModel || DEFAULT_PREFERENCES.bugHunterTriageModel;
+  const bugHunterTriageEffort = (['low','medium','high'] as const).includes((input?.bugHunterTriageEffort as any))
+    ? (input!.bugHunterTriageEffort as any)
+    : DEFAULT_PREFERENCES.bugHunterTriageEffort;
+  return {
+    theme,
+    bugHunterPlannerModel,
+    bugHunterPlannerEffort,
+    bugHunterReviewModel,
+    bugHunterReviewEffort,
+    bugHunterTriageModel,
+    bugHunterTriageEffort
+  };
 };

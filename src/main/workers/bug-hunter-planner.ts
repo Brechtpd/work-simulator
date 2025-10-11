@@ -14,6 +14,7 @@ type PlannerInput = {
     profileEnvVar?: string | null;
     hardTimeoutMs?: number;
     idleTimeoutMs?: number;
+    effort?: 'low' | 'medium' | 'high' | 'minimal' | null;
   };
 };
 
@@ -125,7 +126,7 @@ async function plan() {
   const hard = Number(process.env.BH_PLANNER_HARD_TIMEOUT_MS || input.options?.hardTimeoutMs || 900000);
   const idle = Number(process.env.BH_PLANNER_IDLE_TIMEOUT_MS || input.options?.idleTimeoutMs || 120000);
   const model = input.options?.model || process.env.CODEX_MODEL || null;
-
+  
   const prompt = buildPrompt(input.instruction, limits);
   log('Starting Codex planner…');
   const res = await execCodex({
@@ -134,6 +135,7 @@ async function plan() {
     model,
     hardTimeoutMs: hard,
     idleTimeoutMs: idle,
+    configOverrides: input.options?.effort ? { model_reasoning_effort: input.options!.effort } : undefined,
     signal: controller.signal,
     onLog: (chunk, source) => log(`[planner ${source}] ${chunk}`)
   });

@@ -164,7 +164,7 @@ const buildPaneStorageKey = (worktreeId: string): string =>
 
 const createPaneTitle = (kind: PaneKind, index: number): string => {
   const base =
-    kind === 'codex' ? 'Codex' : kind === 'terminal' ? 'Terminal' : kind === 'orchestrator' ? 'Orchestrator' : 'Bug Hunter';
+    kind === 'codex' ? 'Codex' : kind === 'terminal' ? 'Terminal' : kind === 'orchestrator' ? 'Task Implementer' : 'Bug Hunter';
   return index === 0 ? base : `${base} ${index + 1}`;
 };
 
@@ -231,10 +231,16 @@ const readStoredPaneLayout = (worktreeId: string): PaneLayoutState | null => {
         continue;
       }
       const existingCount = panes.filter((pane) => pane.kind === kind).length;
-      const title =
+      let title =
         typeof rawCandidate.title === 'string' && rawCandidate.title
           ? rawCandidate.title
           : createPaneTitle(kind, existingCount);
+      // Normalize orchestrator titles to the new name
+      if (kind === 'orchestrator') {
+        if (title === 'Orchestrator' || title === 'Task Implementor') {
+          title = 'Task Implementer';
+        }
+      }
       const bootstrapped = typeof rawCandidate.bootstrapped === 'boolean' ? rawCandidate.bootstrapped : false;
       panes.push({ id, kind, title, bootstrapped });
     }
@@ -2421,7 +2427,7 @@ export const App: React.FC = () => {
                                       role="menuitem"
                                       onClick={() => handleAddPane(worktreeId, 'orchestrator')}
                                     >
-                                      New Orchestrator
+                                      New Task Implementer
                                     </button>
                                     <button
                                       type="button"

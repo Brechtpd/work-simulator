@@ -184,7 +184,8 @@ const bootstrap = async () => {
     bugHunterPool = new BugHunterAgentPool();
     bugHunterCoordinator = new BugHunterCoordinator(bugHunterPool);
     // Do not block UI if runner is missing; initialization errors are logged.
-    void bugHunterPool.init({ probeTimeoutMs: 2000, minParallel: 2 });
+    // Probe with a higher nominal parallelism so the pool has headroom.
+    void bugHunterPool.init({ probeTimeoutMs: 2000, minParallel: 8 });
   } catch (error) {
     console.warn('[bug-hunter] pool init threw synchronously', error);
   }

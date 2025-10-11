@@ -14,6 +14,10 @@ type BootstrapPayload = {
   baseUrl?: string;
   token?: string;
   model?: string;
+  reviewModel?: string;
+  triageModel?: string;
+  reviewEffort?: 'low'|'medium'|'high'|'minimal';
+  triageEffort?: 'low'|'medium'|'high'|'minimal';
   limits?: {
     maxTokens?: number;
   };
@@ -462,17 +466,18 @@ async function runTriage(f: any, ctx: any): Promise<void> {
   // Use the owning taskId recorded with the finding; fall back to the current task id
   const taskId = (f && typeof f.taskId === 'string' && f.taskId) || state.currentTask?.id || '';
   let transcript = '';
-  const modelToUse = state.payload?.model || process.env.CODEX_MODEL || null;
+  const triageModel = state.payload?.triageModel || state.payload?.model || process.env.CODEX_MODEL || null;
   const profile = process.env.CODEX_PROFILE_BUG_HUNTER || process.env.CODEX_PROFILE || undefined;
-  safeSend({ type: 'log', taskId, line: `[investigator] model=${modelToUse ?? '(default)'} profile=${profile ? 'set' : 'unset'}` });
+  safeSend({ type: 'log', taskId, line: `[investigator] model=${triageModel ?? '(default)'} profile=${profile ? 'set' : 'unset'}` });
   let res;
   try {
     res = await execCodex({
       cwd: process.cwd(),
       prompt,
-      model: modelToUse,
+      model: triageModel,
       hardTimeoutMs,
       idleTimeoutMs,
+      configOverrides: state.payload?.triageEffort ? { model_reasoning_effort: state.payload.triageEffort } : undefined,
       onLog: (chunk, src) => {
         const text = String(chunk || '');
         transcript += text;
@@ -482,7 +487,12 @@ async function runTriage(f: any, ctx: any): Promise<void> {
           const matches = Array.from(text.matchAll(/\*\*([^*]+)\*\*/g));
           if (matches.length > 0) {
             const last = matches[matches.length - 1][1].trim();
-            if (last) safeSend({ type: 'task-status-note', taskId, text: last });
+            if (last) {
+              safeSend({ type: 'task-status-note', taskId, text: last });
+              if (f.canonicalId) {
+                safeSend({ type: 'finding-status-note', findingId: f.canonicalId, text: last });
+              }
+            }
           }
         } catch {}
       },
@@ -500,6 +510,7 @@ async function runTriage(f: any, ctx: any): Promise<void> {
         model: null,
         hardTimeoutMs,
         idleTimeoutMs,
+        configOverrides: state.payload?.triageEffort ? { model_reasoning_effort: state.payload.triageEffort } : undefined,
         onLog: (chunk, src) => {
           const text = String(chunk || '');
           transcript += text;
@@ -569,7 +580,7 @@ async function runInvestigationCodex(taskId: string, userInstruction: string, fi
   const hardTimeoutMs = Number(process.env.BH_INVEST_HARD_TIMEOUT_MS || 15 * 60_000);
   const idleTimeoutMs = Number(process.env.BH_INVEST_IDLE_TIMEOUT_MS || 3 * 60_000);
   let transcript = '';
-  const model = state.payload?.model || process.env.CODEX_MODEL || null;
+  const model = state.payload?.reviewModel || state.payload?.model || process.env.CODEX_MODEL || null;
   const profile = process.env.CODEX_PROFILE_BUG_HUNTER || process.env.CODEX_PROFILE || undefined;
   safeSend({ type: 'log', taskId, line: `[review] model=${model ?? '(default)'} profile=${profile ? 'set' : 'unset'}` });
   let res;
@@ -580,6 +591,7 @@ async function runInvestigationCodex(taskId: string, userInstruction: string, fi
       model,
       hardTimeoutMs,
       idleTimeoutMs,
+      configOverrides: state.payload?.reviewEffort ? { model_reasoning_effort: state.payload.reviewEffort } : undefined,
       onLog: (chunk, src) => {
         const text = String(chunk || '');
         transcript += text;
@@ -606,6 +618,7 @@ async function runInvestigationCodex(taskId: string, userInstruction: string, fi
         model: null,
         hardTimeoutMs,
         idleTimeoutMs,
+        configOverrides: state.payload?.reviewEffort ? { model_reasoning_effort: state.payload.reviewEffort } : undefined,
         onLog: (chunk, src) => {
           const text = String(chunk || '');
           transcript += text;

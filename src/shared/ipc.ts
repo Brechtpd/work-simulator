@@ -37,6 +37,7 @@ type IpcChannelMap = {
   gitStatus: 'git:status';
   gitDiff: 'git:diff';
   setThemePreference: 'preferences:set-theme';
+  setBugHunterPreferences: 'preferences:set-bughunter';
   terminalStart: 'terminal:start';
   terminalStop: 'terminal:stop';
   terminalInput: 'terminal:input';
@@ -95,6 +96,7 @@ export const IPCChannels: IpcChannelMap = {
   gitStatus: 'git:status',
   gitDiff: 'git:diff',
   setThemePreference: 'preferences:set-theme',
+  setBugHunterPreferences: 'preferences:set-bughunter',
   terminalStart: 'terminal:start',
   terminalStop: 'terminal:stop',
   terminalInput: 'terminal:input',
@@ -150,6 +152,12 @@ export type ThemePreference = 'light' | 'dark';
 
 export interface AppPreferences {
   theme: ThemePreference;
+  bugHunterPlannerModel?: string;
+  bugHunterPlannerEffort?: 'low'|'medium'|'high';
+  bugHunterReviewModel?: string;
+  bugHunterReviewEffort?: 'low'|'medium'|'high';
+  bugHunterTriageModel?: string;
+  bugHunterTriageEffort?: 'low'|'medium'|'high';
 }
 
 export interface ProjectDescriptor {

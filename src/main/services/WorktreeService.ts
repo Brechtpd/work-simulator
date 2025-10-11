@@ -66,6 +66,20 @@ export class WorktreeService extends EventEmitter {
     return updated;
   }
 
+  async setBugHunterPreferences(prefs: Partial<{
+    bugHunterPlannerModel: string;
+    bugHunterPlannerEffort: 'low'|'medium'|'high';
+    bugHunterReviewModel: string;
+    bugHunterReviewEffort: 'low'|'medium'|'high';
+    bugHunterTriageModel: string;
+    bugHunterTriageEffort: 'low'|'medium'|'high';
+  }>): Promise<AppState> {
+    await this.store.setBugHunterPreferences(prefs as any);
+    const updated = this.store.getState();
+    this.emit('state-changed', updated);
+    return updated;
+  }
+
   getWorktreePath(worktreeId: string): string | null {
     const state = this.store.getState();
     if (worktreeId.startsWith('project-root:')) {

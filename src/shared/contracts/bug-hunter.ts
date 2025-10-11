@@ -19,6 +19,12 @@ export interface BugHunterInstruction {
   options?: {
     maxAgents?: number;
     globalTimeoutMs?: number;
+    plannerModel?: string | null;
+    plannerEffort?: 'low'|'medium'|'high'|'minimal' | null;
+    reviewModel?: string | null;
+    reviewEffort?: 'low'|'medium'|'high'|'minimal' | null;
+    triageModel?: string | null;
+    triageEffort?: 'low'|'medium'|'high'|'minimal' | null;
   };
 }
 

@@ -18,6 +18,12 @@ export interface StartBugHuntOptions {
   instruction: string;
   cwd: string;
   maxAgents?: number;
+  plannerModel?: string | null;
+  plannerEffort?: 'low'|'medium'|'high'|'minimal' | null;
+  reviewModel?: string | null;
+  reviewEffort?: 'low'|'medium'|'high'|'minimal' | null;
+  triageModel?: string | null;
+  triageEffort?: 'low'|'medium'|'high'|'minimal' | null;
 }
 
 type CoordinatorEvent =
@@ -80,6 +86,13 @@ interface RunState {
   runners: Map<string, RunnerHandle>;
   emitter: EventEmitter;
   maxParallel?: number;
+  // Per-phase model/effort
+  plannerModel?: string | null;
+  plannerEffort?: 'low'|'medium'|'high'|'minimal' | null;
+  reviewModel?: string | null;
+  reviewEffort?: 'low'|'medium'|'high'|'minimal' | null;
+  triageModel?: string | null;
+  triageEffort?: 'low'|'medium'|'high'|'minimal' | null;
 }
 
 export class BugHunterCoordinator {
@@ -134,7 +147,13 @@ export class BugHunterCoordinator {
       active: true,
       scanner: null,
       runners: new Map(),
-      emitter
+      emitter,
+      plannerModel: options.plannerModel ?? null,
+      plannerEffort: options.plannerEffort ?? null,
+      reviewModel: options.reviewModel ?? null,
+      reviewEffort: options.reviewEffort ?? null,
+      triageModel: options.triageModel ?? null,
+      triageEffort: options.triageEffort ?? null
     };
     // Set maxParallel from options or default 5
     (run as any).maxParallel = Math.max(1, Math.floor(options.maxAgents ?? 5));
@@ -147,7 +166,7 @@ export class BugHunterCoordinator {
         runId,
         cwd: options.cwd,
         instruction: options.instruction,
-        options: { maxTasks: 20, maxTargetsPerTask: 6 }
+        options: { maxTasks: 20, maxTargetsPerTask: 6, model: options.plannerModel ?? null, effort: options.plannerEffort ?? null }
       }
     });
     run.scanner = worker;
@@ -199,6 +218,10 @@ export class BugHunterCoordinator {
       instruction: run.instruction,
       taskId: task.id,
       targets: task.targets,
+      modelReview: run.reviewModel ?? null,
+      modelTriage: run.triageModel ?? null,
+      effortReview: run.reviewEffort ?? null,
+      effortTriage: run.triageEffort ?? null,
       onProgress: (payload: TaskProgressPayload) => this.emit({ type: 'task-progress', runId: run.id, taskId: task.id, payload }),
       onLog: (line: string) => this.emit({ type: 'task-log', runId: run.id, taskId: task.id, line }),
       onFindingCreated: (finding: BugHunterFinding) => this.registerFinding(run.id, finding),
@@ -228,8 +251,13 @@ export class BugHunterCoordinator {
   }
 
   private maybeScheduleNext(run: RunState): void {
-    const caps = this.pool.getCapabilities() ?? { maxConcurrent: 1 } as any;
-    const max = Math.max(1, Math.min(run.maxParallel ?? 5, caps.maxConcurrent ?? 1));
+    const caps = this.pool.getCapabilities();
+    // Default to the user-selected concurrency.
+    let max = Math.max(1, run.maxParallel ?? 5);
+    // If the pool is not forked (e.g., shared, single-process), clamp by pool capability.
+    if (caps && caps.mode !== 'forked' && typeof caps.maxConcurrent === 'number') {
+      max = Math.min(max, Math.max(1, caps.maxConcurrent));
+    }
     // Count active
     const active = Array.from(run.tasks.values()).filter((t) => t.status === 'running').length;
     if (active >= max) return;

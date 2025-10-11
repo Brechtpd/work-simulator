@@ -322,7 +322,22 @@ export const registerIpcHandlers = (
   // Bug Hunter controls
   ipcMain.handle(
     IPCChannels.bugHunterStart,
-    async (_event, payload: { worktreeId: string; instruction: string; options?: { maxAgents?: number } }) => {
+    async (
+      _event,
+      payload: {
+        worktreeId: string;
+        instruction: string;
+        options?: {
+          maxAgents?: number;
+          plannerModel?: string | null;
+          plannerEffort?: 'low'|'medium'|'high'|'minimal' | null;
+          reviewModel?: string | null;
+          reviewEffort?: 'low'|'medium'|'high'|'minimal' | null;
+          triageModel?: string | null;
+          triageEffort?: 'low'|'medium'|'high'|'minimal' | null;
+        };
+      }
+    ) => {
       if (!bugHunter) {
         throw new Error('Bug Hunter not initialised');
       }
@@ -331,7 +346,17 @@ export const registerIpcHandlers = (
       if (!cwd) {
         throw new Error(`Unknown worktree ${canonical}`);
       }
-      const runId = await bugHunter.start({ instruction: payload.instruction, cwd, maxAgents: payload.options?.maxAgents });
+      const runId = await bugHunter.start({
+        instruction: payload.instruction,
+        cwd,
+        maxAgents: payload.options?.maxAgents,
+        plannerModel: payload.options?.plannerModel ?? null,
+        plannerEffort: payload.options?.plannerEffort ?? null,
+        reviewModel: payload.options?.reviewModel ?? null,
+        reviewEffort: payload.options?.reviewEffort ?? null,
+        triageModel: payload.options?.triageModel ?? null,
+        triageEffort: payload.options?.triageEffort ?? null
+      });
       const capabilities: BugHunterCapabilities | null = bugHunter.getCapabilities?.() ?? null;
       if (capabilities) {
         window.webContents.send(IPCChannels.bugHunterEvent, { type: 'capabilities', capabilities });
@@ -615,6 +640,23 @@ export const registerIpcHandlers = (
       const nextState = await worktreeService.setThemePreference(theme);
       options.onThemeChange?.(theme);
       return nextState;
+    }
+  );
+
+  ipcMain.handle(
+    IPCChannels.setBugHunterPreferences,
+    async (
+      _event,
+      payload: Partial<{
+        bugHunterPlannerModel: string;
+        bugHunterPlannerEffort: 'low'|'medium'|'high';
+        bugHunterReviewModel: string;
+        bugHunterReviewEffort: 'low'|'medium'|'high';
+        bugHunterTriageModel: string;
+        bugHunterTriageEffort: 'low'|'medium'|'high';
+      }>
+    ) => {
+      return await worktreeService.setBugHunterPreferences(payload);
     }
   );
 

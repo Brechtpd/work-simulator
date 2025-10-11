@@ -146,6 +146,10 @@ export class BugHunterAgentPool extends EventEmitter {
     instruction: string;
     taskId: string;
     targets: Array<{ path: string }>;
+    modelReview?: string | null;
+    modelTriage?: string | null;
+    effortReview?: 'low'|'medium'|'high'|'minimal' | null;
+    effortTriage?: 'low'|'medium'|'high'|'minimal' | null;
     onProgress: (payload: TaskProgressPayload) => void;
     onLog: (line: string) => void;
     onFindingCreated: (finding: import('../../shared/contracts/bug-hunter').BugHunterFinding) => import('../../shared/contracts/bug-hunter').FindingRegisteredAck;
@@ -235,6 +239,14 @@ export class BugHunterAgentPool extends EventEmitter {
         case 'task-status-note':
           try { params.onStatusNote?.(String(msg.text || '')); } catch {}
           break;
+        case 'finding-status-note': {
+          const id = String(msg.findingId || '');
+          const text = String(msg.text || '');
+          if (id && text) {
+            try { params.onFindingUpdated?.({ id, note: text }); } catch {}
+          }
+          break;
+        }
         case 'task-artifact':
           try {
             params.onArtifact?.({ kind: msg.kind, content: msg.content, findingId: msg.findingId });
@@ -297,9 +309,14 @@ export class BugHunterAgentPool extends EventEmitter {
     child.stdout?.on('data', (buf) => params.onLog(String(buf)));
     child.stderr?.on('data', (buf) => params.onLog(String(buf)));
 
-    // Send bootstrap payload
+    // Send bootstrap payload (with optional model/effort overrides)
     try {
-      const payload = getBugHunterBootstrapPayload();
+      const payload = getBugHunterBootstrapPayload({
+        reviewModel: params.modelReview || undefined,
+        triageModel: params.modelTriage || undefined,
+        reviewEffort: (params.effortReview ?? undefined) as any,
+        triageEffort: (params.effortTriage ?? undefined) as any,
+      });
       child.send({ type: 'bootstrap', payload });
     } catch (error) {
       params.onError((error as Error).message);

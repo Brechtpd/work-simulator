@@ -796,7 +796,7 @@ const buildConfigPayload = useCallback((): WorkerSpawnConfig[] => {
     setInfo(null);
     try {
       await submitFollowUp(worktreeId, payload);
-      setInfo('Follow-up sent to orchestrator.');
+      setInfo('Follow-up sent to task implementer.');
       setFollowUpMessage('');
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -860,7 +860,7 @@ const buildConfigPayload = useCallback((): WorkerSpawnConfig[] => {
     setError(null);
     try {
       await stopRunApi(worktreeId);
-      setInfo('Orchestrator run stopped.');
+      setInfo('Task implementer run stopped.');
       setFollowUpMessage('');
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -1136,14 +1136,14 @@ const buildConfigPayload = useCallback((): WorkerSpawnConfig[] => {
     <div className="orchestrator-pane" data-active={active} data-visible={visible}>
       <div className="orchestrator-pane__layout">
         <header className="orchestrator-pane__header">
-          <h2>Task Orchestrator</h2>
+          <h2>Task Implementer</h2>
           {status.error ? <p className="orchestrator-pane__error">{status.error}</p> : null}
           {error ? <p className="orchestrator-pane__error">{error}</p> : null}
           {info ? <p className="orchestrator-pane__info">{info}</p> : null}
         </header>
 
         {!status.ready ? (
-          <div className="orchestrator-pane__empty">Loading orchestrator state…</div>
+          <div className="orchestrator-pane__empty">Loading implementer state…</div>
         ) : run ? (
           <div className="orchestrator-pane__content">
             {GRAPH_ISOLATION_MODE ? null : (

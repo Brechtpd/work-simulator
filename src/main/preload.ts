@@ -31,6 +31,7 @@ const IPCChannels = {
   gitStatus: 'git:status',
   gitDiff: 'git:diff',
   setThemePreference: 'preferences:set-theme',
+  setBugHunterPreferences: 'preferences:set-bughunter',
   terminalStart: 'terminal:start',
   terminalStop: 'terminal:stop',
   terminalInput: 'terminal:input',
@@ -128,6 +129,7 @@ const api: RendererApi = {
   onTerminalOutput: (callback) => subscribe(IPCChannels.terminalOutput, callback),
   onTerminalExit: (callback) => subscribe(IPCChannels.terminalExit, callback),
   setThemePreference: (theme) => ipcRenderer.invoke(IPCChannels.setThemePreference, { theme }),
+  setBugHunterPreferences: (prefs) => ipcRenderer.invoke(IPCChannels.setBugHunterPreferences, prefs),
   getOrchestratorSnapshot: async (worktreeId) => {
     const response: OrchestratorSnapshotResponse = await ipcRenderer.invoke(IPCChannels.orchestratorSnapshot, {
       worktreeId

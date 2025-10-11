@@ -11,6 +11,8 @@ export type CodexExecOptions = {
   hardTimeoutMs?: number; // wall-clock
   idleTimeoutMs?: number; // no output
   signal?: AbortSignal;
+  // Optional config overrides forwarded as `-c key=value` to codex CLI
+  configOverrides?: Record<string, string | number | boolean | null | undefined>;
 };
 
 export type CodexExecResult = {
@@ -34,6 +36,14 @@ export const execCodex = async (opts: CodexExecOptions): Promise<CodexExecResult
   const profile = env[profileKey];
   if (profile) {
     args.splice(3, 0, '--profile', String(profile));
+  }
+  // Append config overrides as `-c key=value` (handled before spawn)
+  if (opts.configOverrides) {
+    for (const [key, value] of Object.entries(opts.configOverrides)) {
+      if (value === undefined) continue;
+      const v = value === null ? 'null' : String(value);
+      args.splice(3, 0, '-c', `${key}=${v}`);
+    }
   }
 
   return new Promise<CodexExecResult>((resolve, reject) => {
