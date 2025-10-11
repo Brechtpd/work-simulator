@@ -48,6 +48,8 @@ import { CodexSessionManager } from '../services/CodexSessionManager';
 import { GitService } from '../services/GitService';
 import { TerminalService } from '../services/TerminalService';
 import { CodexSummarizer } from '../services/CodexSummarizer';
+import { BugHunterCoordinator } from '../services/bug-hunter-coordinator';
+import type { BugHunterCapabilities } from '../../shared/contracts/bug-hunter';
 
 type OrchestratorBridge = {
   on(listener: (event: OrchestratorEvent) => void): () => void;
@@ -83,7 +85,8 @@ export const registerIpcHandlers = (
   codexManager: CodexSessionManager,
   terminalService: TerminalService,
   orchestrator: OrchestratorBridge,
-  options: RegisterIpcHandlersOptions = {}
+  options: RegisterIpcHandlersOptions = {},
+  bugHunter?: BugHunterCoordinator | null
 ): void => {
   const sendState = (state: AppState) => {
     window.webContents.send(IPCChannels.stateUpdates, state);
@@ -102,6 +105,29 @@ export const registerIpcHandlers = (
 
   window.on('closed', () => {
     unsubscribeOrchestrator();
+    unsubscribeBugHunter();
+  });
+
+  // Bug Hunter events
+  let unsubscribeBugHunter = () => {};
+  if (bugHunter) {
+    unsubscribeBugHunter = bugHunter.on((event) => {
+      if (window.isDestroyed()) {
+        unsubscribeBugHunter();
+        return;
+      }
+      window.webContents.send(IPCChannels.bugHunterEvent, event);
+    });
+    // If capabilities already known, inform renderer immediately
+    const capabilities = bugHunter.getCapabilities?.();
+    if (capabilities) {
+      window.webContents.send(IPCChannels.bugHunterEvent, { type: 'capabilities', capabilities });
+    }
+  }
+
+  ipcMain.handle(IPCChannels.bugHunterCapabilities, async () => {
+    const caps = bugHunter?.getCapabilities?.() ?? null;
+    return { capabilities: caps };
   });
 
   const codexSummarizer = new CodexSummarizer();
@@ -290,6 +316,81 @@ export const registerIpcHandlers = (
     async (_event, payload: { worktreeId: string }) => {
       const canonical = resolveCanonical(payload.worktreeId);
       return codexManager.listCodexSessionCandidates(canonical);
+    }
+  );
+
+  // Bug Hunter controls
+  ipcMain.handle(
+    IPCChannels.bugHunterStart,
+    async (_event, payload: { worktreeId: string; instruction: string; options?: { maxAgents?: number } }) => {
+      if (!bugHunter) {
+        throw new Error('Bug Hunter not initialised');
+      }
+      const canonical = resolveCanonical(payload.worktreeId);
+      const cwd = worktreeService.getWorktreePath(canonical);
+      if (!cwd) {
+        throw new Error(`Unknown worktree ${canonical}`);
+      }
+      const runId = await bugHunter.start({ instruction: payload.instruction, cwd, maxAgents: payload.options?.maxAgents });
+      const capabilities: BugHunterCapabilities | null = bugHunter.getCapabilities?.() ?? null;
+      if (capabilities) {
+        window.webContents.send(IPCChannels.bugHunterEvent, { type: 'capabilities', capabilities });
+      }
+      return { runId };
+    }
+  );
+
+  ipcMain.handle(IPCChannels.bugHunterStop, async (_event, payload: { runId: string }) => {
+    if (!bugHunter) {
+      throw new Error('Bug Hunter not initialised');
+    }
+    await bugHunter.stop(payload.runId);
+    return { ok: true };
+  });
+
+  ipcMain.handle(IPCChannels.bugHunterStatus, async (_event, payload: { runId: string }) => {
+    if (!bugHunter) {
+      throw new Error('Bug Hunter not initialised');
+    }
+    const run = bugHunter.getRun(payload.runId);
+    if (!run) return { run: null };
+    return { run: { id: run.id, tasks: Array.from(run.tasks.values()) } };
+  });
+
+  ipcMain.handle(
+    IPCChannels.bugHunterSetConcurrency,
+    async (_event, payload: { runId: string; maxParallel: number }) => {
+      if (!bugHunter) throw new Error('Bug Hunter not initialised');
+      await bugHunter.updateConcurrency(payload.runId, payload.maxParallel);
+    }
+  );
+
+  ipcMain.handle(
+    IPCChannels.bugHunterRetryFinding,
+    async (_event, payload: { runId: string; findingId: string }) => {
+      if (!bugHunter) throw new Error('Bug Hunter not initialised');
+      await bugHunter.retryFinding(payload.runId, payload.findingId);
+    }
+  );
+
+  ipcMain.handle(
+    IPCChannels.bugHunterExport,
+    async (_event, payload: { worktreeId: string; issues: any[]; defaultFileName?: string }) => {
+      const canonical = resolveCanonical(payload.worktreeId);
+      const worktreePath = worktreeService.getWorktreePath(canonical);
+      if (!worktreePath) {
+        throw new Error(`Unknown worktree ${canonical}`);
+      }
+      const defaultPath = path.join(worktreePath, payload.defaultFileName || 'bug-hunter-findings.json');
+      const save = await dialog.showSaveDialog(window, {
+        defaultPath,
+        filters: [{ name: 'JSON', extensions: ['json'] }]
+      });
+      if (save.canceled || !save.filePath) {
+        return null;
+      }
+      await fs.writeFile(save.filePath, JSON.stringify(payload.issues ?? [], null, 2), 'utf8');
+      return save.filePath;
     }
   );
 

@@ -11,6 +11,8 @@ import { TerminalService } from './services/TerminalService';
 import { WorkerOrchestratorBridge } from './orchestrator/worker-bridge';
 import { WorktreeAuditLog } from './services/WorktreeAuditLog';
 import type { ThemePreference } from '../shared/ipc';
+import { BugHunterAgentPool } from './services/bug-hunter-agent-pool';
+import { BugHunterCoordinator } from './services/bug-hunter-coordinator';
 
 const isDevelopment = process.env.NODE_ENV === 'development';
 const isHeadless = process.env.ELECTRON_HEADLESS === '1';
@@ -32,6 +34,8 @@ let windowStateStore: WindowStateStore;
 let terminalService: TerminalService;
 let orchestratorBridge: WorkerOrchestratorBridge;
 let auditLog: WorktreeAuditLog;
+let bugHunterPool: BugHunterAgentPool | null = null;
+let bugHunterCoordinator: BugHunterCoordinator | null = null;
 
 const preloadPath = (): string => {
   return path.join(__dirname, 'preload.js');
@@ -174,6 +178,16 @@ const bootstrap = async () => {
 
   const savedBounds = await windowStateStore.load();
   const window = await createMainWindow(savedBounds, state.preferences.theme);
+
+  // Initialize Bug Hunter agent pool in the background with a short timeout.
+  try {
+    bugHunterPool = new BugHunterAgentPool();
+    bugHunterCoordinator = new BugHunterCoordinator(bugHunterPool);
+    // Do not block UI if runner is missing; initialization errors are logged.
+    void bugHunterPool.init({ probeTimeoutMs: 2000, minParallel: 2 });
+  } catch (error) {
+    console.warn('[bug-hunter] pool init threw synchronously', error);
+  }
   registerIpcHandlers(
     window,
     worktreeService,
@@ -186,7 +200,8 @@ const bootstrap = async () => {
         nativeTheme.themeSource = theme;
         window.setBackgroundColor(getBackgroundColor(theme));
       }
-    }
+    },
+    bugHunterCoordinator
   );
 
   app.on('activate', async () => {
@@ -199,7 +214,7 @@ const bootstrap = async () => {
           nativeTheme.themeSource = theme;
           newWindow.setBackgroundColor(getBackgroundColor(theme));
         }
-      });
+      }, bugHunterCoordinator);
     }
   });
 };
@@ -213,6 +228,7 @@ app.on('window-all-closed', () => {
   void orchestratorBridge?.dispose().catch((error) => {
     console.warn('[orchestrator] dispose failed during shutdown', error);
   });
+  void bugHunterPool?.dispose().catch(() => {});
   if (process.platform !== 'darwin') {
     app.quit();
   }

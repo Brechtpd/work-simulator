@@ -13,6 +13,7 @@ import { CodexPane } from './components/CodexPane';
 import { CodexTerminalShellPane } from './components/CodexTerminalShellPane';
 import { WorktreeTerminalPane } from './components/WorktreeTerminalPane';
 import { OrchestratorPane } from './components/OrchestratorPane';
+import { BugHunterPane } from './components/BugHunterPane';
 import {
   buildCodexSessions,
   getLatestSessionsByWorktree,
@@ -40,7 +41,7 @@ const hiddenProjectsStorageKey = 'layout/hidden-projects';
 const collapsedProjectsStorageKey = 'layout/collapsed-projects';
 const sidebarRatioStorageKey = 'layout/sidebar-ratio';
 
-type PaneKind = 'codex' | 'terminal' | 'orchestrator';
+type PaneKind = 'codex' | 'terminal' | 'orchestrator' | 'bughunter';
 
 interface PaneInstance {
   id: string;
@@ -163,7 +164,7 @@ const buildPaneStorageKey = (worktreeId: string): string =>
 
 const createPaneTitle = (kind: PaneKind, index: number): string => {
   const base =
-    kind === 'codex' ? 'Codex' : kind === 'terminal' ? 'Terminal' : 'Orchestrator';
+    kind === 'codex' ? 'Codex' : kind === 'terminal' ? 'Terminal' : kind === 'orchestrator' ? 'Orchestrator' : 'Bug Hunter';
   return index === 0 ? base : `${base} ${index + 1}`;
 };
 
@@ -184,7 +185,8 @@ const createDefaultPaneLayout = (worktreeId: string): PaneLayoutState => {
       kind: 'orchestrator',
       title: createPaneTitle('orchestrator', 0),
       bootstrapped: false
-    }
+    },
+    { id: `${worktreeId}:bughunter:default`, kind: 'bughunter', title: createPaneTitle('bughunter', 0), bootstrapped: false }
   ];
   return { panes, activePaneId: codexPaneId, showAll: false };
 };
@@ -216,8 +218,11 @@ const readStoredPaneLayout = (worktreeId: string): PaneLayoutState | null => {
       const rawCandidate = candidate as { id?: unknown; kind?: unknown; title?: unknown };
       const id = typeof rawCandidate.id === 'string' ? rawCandidate.id : null;
       const kind =
-        rawCandidate.kind === 'codex' || rawCandidate.kind === 'terminal' || rawCandidate.kind === 'orchestrator'
-          ? rawCandidate.kind
+        rawCandidate.kind === 'codex' ||
+        rawCandidate.kind === 'terminal' ||
+        rawCandidate.kind === 'orchestrator' ||
+        rawCandidate.kind === 'bughunter'
+          ? (rawCandidate.kind as PaneKind)
           : null;
       if (!id || !kind) {
         continue;
@@ -242,6 +247,15 @@ const readStoredPaneLayout = (worktreeId: string): PaneLayoutState | null => {
         id: orchestratorPaneId,
         kind: 'orchestrator',
         title: createPaneTitle('orchestrator', 0),
+        bootstrapped: false
+      });
+    }
+    if (!panes.some((pane) => pane.kind === 'bughunter')) {
+      const bugPaneId = `${worktreeId}:bughunter:${Date.now().toString(36)}`;
+      panes.push({
+        id: bugPaneId,
+        kind: 'bughunter',
+        title: createPaneTitle('bughunter', 0),
         bootstrapped: false
       });
     }
@@ -2303,6 +2317,26 @@ export const App: React.FC = () => {
                               isActive: isSelectedWorktree && isActivePane,
                               isVisible: isPaneVisible
                             });
+                          case 'bughunter':
+                            return (
+                              <div
+                                key={pane.id}
+                                id={`pane-panel-${pane.id}`}
+                                className="codex-pane-wrapper"
+                                role="tabpanel"
+                                aria-labelledby={`pane-tab-${pane.id}`}
+                                aria-hidden={!isPaneVisible}
+                                style={{ display: isPaneVisible ? 'flex' : 'none' }}
+                              >
+                                <BugHunterPane
+                                  api={api}
+                                  worktree={descriptor}
+                                  active={isSelectedWorktree && isActivePane}
+                                  visible={isPaneVisible}
+                                  paneId={pane.id}
+                                />
+                              </div>
+                            );
                           default:
                             return null;
                         }
@@ -2388,6 +2422,13 @@ export const App: React.FC = () => {
                                       onClick={() => handleAddPane(worktreeId, 'orchestrator')}
                                     >
                                       New Orchestrator
+                                    </button>
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      onClick={() => handleAddPane(worktreeId, 'bughunter')}
+                                    >
+                                      New Bug Hunter
                                     </button>
                                   </div>
                                 ) : null}
@@ -2594,6 +2635,13 @@ const createRendererStub = (): RendererApi => {
       void worktreeId;
       void input;
     },
-    onOrchestratorEvent: () => noop
+    onOrchestratorEvent: () => noop,
+    // Bug Hunter stub API
+    startBugHunter: async (worktreeId: string, instruction: string) => {
+      void worktreeId; void instruction; throw new Error('Renderer API unavailable: startBugHunter');
+    },
+    stopBugHunter: async (runId: string) => { void runId; },
+    getBugHunterStatus: async (runId: string) => { void runId; return { run: null }; },
+    onBugHunterEvent: () => noop
   };
 };

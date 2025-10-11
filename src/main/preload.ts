@@ -53,7 +53,15 @@ const IPCChannels = {
   orchestratorReadFile: 'orchestrator:read-file',
   orchestratorGetCollaboration: 'orchestrator:get-collaboration',
   orchestratorSubmitRefinement: 'orchestrator:submit-refinement',
-  orchestratorAcknowledge: 'orchestrator:acknowledge'
+  orchestratorAcknowledge: 'orchestrator:acknowledge',
+  bugHunterStart: 'bughunter:start',
+  bugHunterStop: 'bughunter:stop',
+  bugHunterStatus: 'bughunter:status',
+  bugHunterEvent: 'bughunter:event'
+  ,bugHunterExport: 'bughunter:export-issues'
+  ,bugHunterCapabilities: 'bughunter:capabilities'
+  ,bugHunterSetConcurrency: 'bughunter:set-concurrency'
+  ,bugHunterRetryFinding: 'bughunter:retry-finding'
 } as const;
 
 const api: RendererApi = {
@@ -204,7 +212,20 @@ const api: RendererApi = {
       input
     }),
   onOrchestratorEvent: (callback: (event: OrchestratorEvent) => void) =>
-    subscribe(IPCChannels.orchestratorEvent, callback)
+    subscribe(IPCChannels.orchestratorEvent, callback),
+  // Bug Hunter
+  startBugHunter: (worktreeId, instruction, options) =>
+    ipcRenderer.invoke(IPCChannels.bugHunterStart, { worktreeId, instruction, options }),
+  stopBugHunter: (runId) => ipcRenderer.invoke(IPCChannels.bugHunterStop, { runId }).then(() => {}),
+  getBugHunterStatus: (runId) => ipcRenderer.invoke(IPCChannels.bugHunterStatus, { runId }),
+  onBugHunterEvent: (callback) => subscribe(IPCChannels.bugHunterEvent, callback)
+  ,exportBugHunterIssues: async (worktreeId, issues, defaultFileName) =>
+    ipcRenderer.invoke(IPCChannels.bugHunterExport, { worktreeId, issues, defaultFileName })
+  ,getBugHunterCapabilities: async () => ipcRenderer.invoke(IPCChannels.bugHunterCapabilities)
+  ,setBugHunterConcurrency: async (runId, maxParallel) =>
+    ipcRenderer.invoke(IPCChannels.bugHunterSetConcurrency, { runId, maxParallel })
+  ,retryBugHunterFinding: async (runId, findingId) =>
+    ipcRenderer.invoke(IPCChannels.bugHunterRetryFinding, { runId, findingId })
 };
 
 const subscribe = <Payload>(channel: string, callback: (payload: Payload) => void): (() => void) => {

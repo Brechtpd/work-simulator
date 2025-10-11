@@ -93,4 +93,13 @@ export interface RendererApi {
     worktreeId: string,
     input: CollaborationAcknowledgementInput
   ): Promise<CollaborationAcknowledgements>;
+  // Bug Hunter
+  startBugHunter(worktreeId: string, instruction: string, options?: { maxAgents?: number }): Promise<{ runId: string }>;
+  stopBugHunter(runId: string): Promise<void>;
+  getBugHunterStatus(runId: string): Promise<{ run: { id: string; tasks: any[] } | null }>;
+  onBugHunterEvent(callback: (event: any) => void): () => void;
+  exportBugHunterIssues(worktreeId: string, issues: any[], defaultFileName?: string): Promise<string | null>;
+  getBugHunterCapabilities(): Promise<{ capabilities: any | null }>;
+  setBugHunterConcurrency(runId: string, maxParallel: number): Promise<void>;
+  retryBugHunterFinding(runId: string, findingId: string): Promise<void>;
 }

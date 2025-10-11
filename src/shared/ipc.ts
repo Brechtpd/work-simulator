@@ -61,6 +61,14 @@ type IpcChannelMap = {
   orchestratorGetCollaboration: 'orchestrator:get-collaboration';
   orchestratorSubmitRefinement: 'orchestrator:submit-refinement';
   orchestratorAcknowledge: 'orchestrator:acknowledge';
+  bugHunterStart: 'bughunter:start';
+  bugHunterStop: 'bughunter:stop';
+  bugHunterStatus: 'bughunter:status';
+  bugHunterEvent: 'bughunter:event';
+  bugHunterExport: 'bughunter:export-issues';
+  bugHunterSetConcurrency: 'bughunter:set-concurrency';
+  bugHunterRetryFinding: 'bughunter:retry-finding';
+  bugHunterCapabilities: 'bughunter:capabilities';
 };
 
 export const IPCChannels: IpcChannelMap = {
@@ -111,6 +119,14 @@ export const IPCChannels: IpcChannelMap = {
   orchestratorGetCollaboration: 'orchestrator:get-collaboration',
   orchestratorSubmitRefinement: 'orchestrator:submit-refinement',
   orchestratorAcknowledge: 'orchestrator:acknowledge'
+  ,bugHunterStart: 'bughunter:start'
+  ,bugHunterStop: 'bughunter:stop'
+  ,bugHunterStatus: 'bughunter:status'
+  ,bugHunterEvent: 'bughunter:event'
+  ,bugHunterExport: 'bughunter:export-issues'
+  ,bugHunterSetConcurrency: 'bughunter:set-concurrency'
+  ,bugHunterRetryFinding: 'bughunter:retry-finding'
+  ,bugHunterCapabilities: 'bughunter:capabilities'
 };
 
 export const ORCHESTRATOR_OPEN_PATH_CHANNEL = IPCChannels.orchestratorOpenPath;
