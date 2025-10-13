@@ -142,6 +142,10 @@ export const BugHunterPane: React.FC<BugHunterPaneProps> = ({ api, worktree, act
     if (running) return;
     setTasks({});
     setIssues([]);
+    setFindings([]);
+    setFindingArtifacts({});
+    setFindingExpanded({});
+    setFindingNotes({});
     setLogs({});
     setStopping(false);
     setRunning(true);
